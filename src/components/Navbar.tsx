@@ -1,16 +1,20 @@
-import { Coffee, LogOut, ShoppingBag } from 'lucide-react';
+import { ClipboardList, Coffee, LogOut, ShoppingBag } from 'lucide-react';
 
 interface NavbarProps {
   cartCount: number;
+  activeOrdersCount: number;
   isAdminView: boolean;
   onCartClick: () => void;
+  onTrackClick: () => void;
   onExitAdmin: () => void;
 }
 
 export default function Navbar({
   cartCount,
+  activeOrdersCount,
   isAdminView,
   onCartClick,
+  onTrackClick,
   onExitAdmin,
 }: NavbarProps) {
   return (
@@ -41,18 +45,35 @@ export default function Navbar({
             <span>Exit Manager</span>
           </button>
         ) : (
-          <button
-            onClick={onCartClick}
-            className="relative flex items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-stone-800 cursor-pointer"
-          >
-            <ShoppingBag className="h-4 w-4" />
-            <span className="hidden sm:inline">Cart</span>
-            {cartCount > 0 && (
-              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-xs font-bold text-stone-950">
-                {cartCount}
-              </span>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            {/* Track Order Button */}
+            <button
+              onClick={onTrackClick}
+              className="relative flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-stone-800 transition hover:bg-stone-100 cursor-pointer"
+            >
+              <ClipboardList className="h-4 w-4 text-amber-700" />
+              <span>Track Order</span>
+              {activeOrdersCount > 0 && (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-700 px-1.5 text-[10px] font-bold text-white">
+                  {activeOrdersCount}
+                </span>
+              )}
+            </button>
+
+            {/* Cart Button */}
+            <button
+              onClick={onCartClick}
+              className="relative flex items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-stone-800 cursor-pointer"
+            >
+              <ShoppingBag className="h-4 w-4" />
+              <span className="hidden sm:inline">Cart</span>
+              {cartCount > 0 && (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-xs font-bold text-stone-950">
+                  {cartCount}
+                </span>
+              )}
+            </button>
+          </div>
         )}
       </div>
     </header>

@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Lock, Receipt, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChefHat,
+  Clock,
+  Lock,
+  Receipt,
+  Search,
+  Sparkles,
+  Utensils,
+  X,
+} from 'lucide-react';
 import Navbar from './components/Navbar';
 import MenuPage from './pages/MenuPage';
 import AdminPage from './pages/AdminPage';
@@ -10,6 +20,33 @@ import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
 const MENU_STORAGE_KEY = 'cafepilot_menu';
 const MANAGER_PIN = '1020';
+
+const ORDER_STEPS: {
+  status: OrderStatus;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    status: 'Pending',
+    label: 'Order Received',
+    hint: 'Manager is verifying your order',
+  },
+  {
+    status: 'Preparing',
+    label: 'In Kitchen',
+    hint: 'Chef is freshly preparing your items',
+  },
+  {
+    status: 'Ready',
+    label: 'Ready to Serve',
+    hint: 'On its way to your table',
+  },
+  {
+    status: 'Served',
+    label: 'Served',
+    hint: 'Enjoy your meal at CafePilot!',
+  },
+];
 
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState(
@@ -30,6 +67,8 @@ export default function App() {
 
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+  const [tokenSearch, setTokenSearch] = useState('');
 
   const [orders, setOrders] = useState<Order[]>(() => {
     try {
@@ -42,6 +81,7 @@ export default function App() {
 
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
 
+  // Listen for #admin hash changes in URL
   useEffect(() => {
     const handleHashChange = () => {
       const isAdmin = window.location.hash === '#admin';
@@ -57,6 +97,29 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  // Sync live updates across tabs (Manager tab <-> Customer tab)
+  useEffect(() => {
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === ORDERS_STORAGE_KEY && e.newValue) {
+        try {
+          setOrders(JSON.parse(e.newValue));
+        } catch {
+          // ignore malformed storage
+        }
+      }
+      if (e.key === MENU_STORAGE_KEY && e.newValue) {
+        try {
+          setMenuItems(JSON.parse(e.newValue));
+        } catch {
+          // ignore malformed storage
+        }
+      }
+    };
+
+    window.addEventListener('storage', handleStorageSync);
+    return () => window.removeEventListener('storage', handleStorageSync);
+  }, []);
+
   useEffect(() => {
     localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
   }, [orders]);
@@ -66,6 +129,19 @@ export default function App() {
   }, [menuItems]);
 
   const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const activeOrdersCount = orders.filter((o) => o.status !== 'Served').length;
+
+  const trackedOrders = tokenSearch.trim()
+    ? orders.filter(
+        (o) =>
+          o.tokenNumber
+            .toLowerCase()
+            .includes(tokenSearch.trim().toLowerCase()) ||
+          o.customerName
+            .toLowerCase()
+            .includes(tokenSearch.trim().toLowerCase())
+      )
+    : orders;
 
   const handleAddToCart = (item: MenuItem) => {
     setCartItems((prev) => {
@@ -179,8 +255,10 @@ export default function App() {
     <div className="min-h-screen bg-stone-50">
       <Navbar
         cartCount={totalItems}
+        activeOrdersCount={activeOrdersCount}
         isAdminView={isAdminRoute}
         onCartClick={() => setIsCartOpen(true)}
+        onTrackClick={() => setIsTrackerOpen(true)}
         onExitAdmin={handleExitAdmin}
       />
 
@@ -255,6 +333,156 @@ export default function App() {
         </>
       )}
 
+      {/* CUSTOMER LIVE ORDER TRACKER MODAL */}
+      {isTrackerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setIsTrackerOpen(false)}
+            className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs"
+          />
+
+          <div className="relative z-10 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4">
+              <div>
+                <h2 className="text-lg font-bold text-stone-900">
+                  Track Your Order
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Live kitchen &amp; serving status for your table
+                </p>
+              </div>
+              <button
+                onClick={() => setIsTrackerOpen(false)}
+                className="rounded-full p-1.5 text-stone-400 transition hover:bg-stone-100 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Search by Token or Name */}
+            <div className="border-b border-stone-100 bg-stone-50 px-6 py-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+                <input
+                  type="text"
+                  value={tokenSearch}
+                  onChange={(e) => setTokenSearch(e.target.value)}
+                  placeholder="Search token (e.g. #CP-101) or name..."
+                  className="w-full rounded-xl border border-stone-200 bg-white py-2 pl-9 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700"
+                />
+              </div>
+            </div>
+
+            {/* Tracked Orders List */}
+            <div className="flex-1 space-y-4 overflow-y-auto p-6">
+              {trackedOrders.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-stone-300 py-12 text-center">
+                  <Utensils className="mx-auto h-7 w-7 text-stone-400" />
+                  <p className="mt-2 text-sm font-semibold text-stone-700">
+                    No active orders found
+                  </p>
+                  <p className="mt-1 text-xs text-stone-500">
+                    Place an order from the menu to track it live here.
+                  </p>
+                </div>
+              ) : (
+                trackedOrders.map((order) => {
+                  const currentStepIndex = ORDER_STEPS.findIndex(
+                    (s) => s.status === order.status
+                  );
+
+                  return (
+                    <div
+                      key={order.id}
+                      className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
+                    >
+                      {/* Top Row */}
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-base font-extrabold text-amber-800">
+                              {order.tokenNumber}
+                            </span>
+                            <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-semibold text-stone-700">
+                              {order.tableNumber}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-stone-500">
+                            {order.customerName} • {order.createdAt}
+                          </p>
+                        </div>
+
+                        <span className="text-sm font-bold text-stone-900">
+                          ₹{order.total}
+                        </span>
+                      </div>
+
+                      {/* 4-Step Live Status Stepper */}
+                      <div className="mt-4 space-y-2.5 border-t border-stone-100 pt-3">
+                        {ORDER_STEPS.map((step, index) => {
+                          const isCompleted = index <= currentStepIndex;
+                          const isCurrent = index === currentStepIndex;
+
+                          return (
+                            <div
+                              key={step.status}
+                              className="flex items-start gap-2.5"
+                            >
+                              <div
+                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                                  isCompleted
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-stone-200 text-stone-500'
+                                }`}
+                              >
+                                {isCompleted ? '✓' : index + 1}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className={`text-xs font-bold ${
+                                    isCurrent
+                                      ? 'text-emerald-700'
+                                      : isCompleted
+                                        ? 'text-stone-900'
+                                        : 'text-stone-400'
+                                  }`}
+                                >
+                                  {step.label}
+                                  {isCurrent && (
+                                    <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                      <ChefHat className="h-3 w-3" />
+                                      Current
+                                    </span>
+                                  )}
+                                </p>
+                                {isCurrent && (
+                                  <p className="text-[11px] text-stone-500">
+                                    {step.hint}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Ordered Items Summary */}
+                      <div className="mt-3 rounded-xl bg-stone-50 px-3 py-2 text-xs text-stone-600">
+                        {order.items
+                          .map((i) => `${i.quantity}x ${i.name}`)
+                          .join(', ')}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Order Confirmation Receipt Modal */}
       {latestOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
@@ -347,12 +575,24 @@ export default function App() {
                 </div>
               </div>
 
-              <button
-                onClick={() => setLatestOrder(null)}
-                className="w-full rounded-xl bg-stone-900 py-3 text-sm font-semibold text-white transition hover:bg-stone-800 cursor-pointer"
-              >
-                Back to Menu
-              </button>
+              <div className="flex gap-2.5">
+                <button
+                  onClick={() => {
+                    setLatestOrder(null);
+                    setIsTrackerOpen(true);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-amber-700 py-3 text-xs font-bold text-white transition hover:bg-amber-800 cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Track Live Status
+                </button>
+                <button
+                  onClick={() => setLatestOrder(null)}
+                  className="flex-1 rounded-xl border border-stone-200 py-3 text-xs font-bold text-stone-700 transition hover:bg-stone-100 cursor-pointer"
+                >
+                  Back to Menu
+                </button>
+              </div>
             </div>
           </div>
         </div>

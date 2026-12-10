@@ -1,4 +1,9 @@
-export type MenuCategory = 'All' | 'Coffee' | 'Cold Brew' | 'Snacks' | 'Desserts';
+export type MenuCategory =
+  | 'All'
+  | 'Coffee'
+  | 'Cold Brew'
+  | 'Snacks'
+  | 'Desserts';
 
 export interface MenuItem {
   id: string;
@@ -14,4 +19,19 @@ export interface MenuItem {
 
 export interface CartItem extends MenuItem {
   quantity: number;
+}
+
+export type OrderStatus = 'Pending' | 'Preparing' | 'Ready' | 'Served';
+
+export interface Order {
+  id: string;
+  tokenNumber: string;
+  customerName: string;
+  tableNumber: string;
+  items: CartItem[];
+  subtotal: number;
+  gst: number;
+  total: number;
+  status: OrderStatus;
+  createdAt: string;
 }
