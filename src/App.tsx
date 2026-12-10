@@ -9,7 +9,7 @@ import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
 
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
 const MENU_STORAGE_KEY = 'cafepilot_menu';
-const MANAGER_PIN = '1234';
+const MANAGER_PIN = '1020';
 
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState(
@@ -42,7 +42,6 @@ export default function App() {
 
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
 
-  // Listen for #admin hash changes in URL
   useEffect(() => {
     const handleHashChange = () => {
       const isAdmin = window.location.hash === '#admin';
@@ -141,6 +140,24 @@ export default function App() {
     );
   };
 
+  const handleAddMenuItem = (newItem: Omit<MenuItem, 'id'>) => {
+    const itemWithId: MenuItem = {
+      ...newItem,
+      id: `item-${Date.now()}`,
+    };
+    setMenuItems((prev) => [itemWithId, ...prev]);
+  };
+
+  const handleUpdateMenuItem = (updatedItem: MenuItem) => {
+    setMenuItems((prev) =>
+      prev.map((item) => (item.id === updatedItem.id ? updatedItem : item))
+    );
+  };
+
+  const handleDeleteMenuItem = (itemId: string) => {
+    setMenuItems((prev) => prev.filter((item) => item.id !== itemId));
+  };
+
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (pinInput === MANAGER_PIN) {
@@ -167,7 +184,6 @@ export default function App() {
         onExitAdmin={handleExitAdmin}
       />
 
-      {/* Manager View (#admin) */}
       {isAdminRoute ? (
         isAdminUnlocked ? (
           <AdminPage
@@ -175,6 +191,9 @@ export default function App() {
             menuItems={menuItems}
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onToggleStock={handleToggleStock}
+            onAddMenuItem={handleAddMenuItem}
+            onUpdateMenuItem={handleUpdateMenuItem}
+            onDeleteMenuItem={handleDeleteMenuItem}
           />
         ) : (
           <main className="mx-auto flex min-h-[75vh] max-w-sm items-center justify-center px-4">
@@ -222,7 +241,6 @@ export default function App() {
           </main>
         )
       ) : (
-        /* Customer View */
         <>
           <MenuPage items={menuItems} onAddToCart={handleAddToCart} />
 
@@ -237,7 +255,6 @@ export default function App() {
         </>
       )}
 
-      {/* Order Confirmation Receipt Modal */}
       {latestOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
