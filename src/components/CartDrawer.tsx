@@ -1,4 +1,5 @@
-import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
+import { Hash, Minus, Plus, ShoppingBag, Trash2, User, X } from 'lucide-react';
 import type { CartItem } from '../types/menu';
 
 interface CartDrawerProps {
@@ -7,8 +8,20 @@ interface CartDrawerProps {
   onClose: () => void;
   onUpdateQuantity: (id: string, delta: number) => void;
   onRemoveItem: (id: string) => void;
-  onPlaceOrder: () => void;
+  onPlaceOrder: (customerName: string, tableNumber: string) => void;
 }
+
+const TABLE_OPTIONS = [
+  'Table 1',
+  'Table 2',
+  'Table 3',
+  'Table 4',
+  'Table 5',
+  'Table 6',
+  'Table 7',
+  'Table 8',
+  'Takeaway',
+];
 
 export default function CartDrawer({
   isOpen,
@@ -18,11 +31,24 @@ export default function CartDrawer({
   onRemoveItem,
   onPlaceOrder,
 }: CartDrawerProps) {
+  const [customerName, setCustomerName] = useState('');
+  const [tableNumber, setTableNumber] = useState('Table 1');
+
   if (!isOpen) return null;
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const gst = Math.round(subtotal * 0.05);
   const total = subtotal + gst;
+  const isFormValid = customerName.trim().length > 0 && tableNumber.trim().length > 0;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isFormValid) return;
+
+    onPlaceOrder(customerName.trim(), tableNumber);
+    setCustomerName('');
+    setTableNumber('Table 1');
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -87,6 +113,7 @@ export default function CartDrawer({
                       {/* Quantity Controls */}
                       <div className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-1.5 py-0.5">
                         <button
+                          type="button"
                           onClick={() => onUpdateQuantity(item.id, -1)}
                           className="p-1 text-stone-600 hover:text-stone-900 cursor-pointer"
                         >
@@ -96,6 +123,7 @@ export default function CartDrawer({
                           {item.quantity}
                         </span>
                         <button
+                          type="button"
                           onClick={() => onUpdateQuantity(item.id, 1)}
                           className="p-1 text-stone-600 hover:text-stone-900 cursor-pointer"
                         >
@@ -108,6 +136,7 @@ export default function CartDrawer({
                           ₹{item.price * item.quantity}
                         </span>
                         <button
+                          type="button"
                           onClick={() => onRemoveItem(item.id)}
                           className="text-stone-400 transition hover:text-red-600 cursor-pointer"
                           title="Remove item"
@@ -123,10 +152,50 @@ export default function CartDrawer({
           )}
         </div>
 
-        {/* Bill Summary & Checkout */}
+        {/* Customer Details, Bill Summary & Checkout */}
         {items.length > 0 && (
-          <div className="border-t border-stone-200 bg-stone-50 px-5 py-4">
-            <div className="space-y-1.5 text-sm">
+          <form
+            onSubmit={handleSubmit}
+            className="border-t border-stone-200 bg-stone-50 px-5 py-4 space-y-4"
+          >
+            {/* Customer Name & Table Number */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-stone-700">
+                  <User className="h-3.5 w-3.5 text-amber-700" />
+                  Your Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="e.g. Rudra"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-stone-700">
+                  <Hash className="h-3.5 w-3.5 text-amber-700" />
+                  Table No.
+                </label>
+                <select
+                  value={tableNumber}
+                  onChange={(e) => setTableNumber(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                >
+                  {TABLE_OPTIONS.map((table) => (
+                    <option key={table} value={table}>
+                      {table}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Bill Breakdown */}
+            <div className="space-y-1.5 border-t border-stone-200 pt-3 text-sm">
               <div className="flex justify-between text-stone-600">
                 <span>Subtotal</span>
                 <span>₹{subtotal}</span>
@@ -142,12 +211,17 @@ export default function CartDrawer({
             </div>
 
             <button
-              onClick={onPlaceOrder}
-              className="mt-4 w-full rounded-xl bg-amber-700 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-amber-800 active:scale-[0.99] cursor-pointer"
+              type="submit"
+              disabled={!isFormValid}
+              className={`w-full rounded-xl py-3 text-sm font-semibold text-white shadow-sm transition ${
+                isFormValid
+                  ? 'bg-amber-700 hover:bg-amber-800 active:scale-[0.99] cursor-pointer'
+                  : 'bg-stone-300 text-stone-500 cursor-not-allowed'
+              }`}
             >
               Place Order • ₹{total}
             </button>
-          </div>
+          </form>
         )}
       </aside>
     </div>
