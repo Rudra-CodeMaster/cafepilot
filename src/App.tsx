@@ -16,7 +16,6 @@ import AdminPage from './pages/AdminPage';
 import CartDrawer from './components/CartDrawer';
 import { MENU_ITEMS as initialMenuItems } from './data/menuData';
 import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
-import { SplashScreen } from './components/SplashScreen';
 
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
 const MENU_STORAGE_KEY = 'cafepilot_menu';
@@ -255,7 +254,6 @@ export default function App() {
   return (
     <div className="min-h-screen bg-stone-50">
       <SplashScreen />
-
       <Navbar
         cartCount={totalItems}
         activeOrdersCount={activeOrdersCount}
@@ -417,4 +415,189 @@ export default function App() {
                         </div>
 
                         <span className="text-sm font-bold text-stone-900">
-                          ₹{order.total
+                          ₹{order.total}
+                        </span>
+                      </div>
+
+                      {/* 4-Step Live Status Stepper */}
+                      <div className="mt-4 space-y-2.5 border-t border-stone-100 pt-3">
+                        {ORDER_STEPS.map((step, index) => {
+                          const isCompleted = index <= currentStepIndex;
+                          const isCurrent = index === currentStepIndex;
+
+                          return (
+                            <div
+                              key={step.status}
+                              className="flex items-start gap-2.5"
+                            >
+                              <div
+                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                                  isCompleted
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-stone-200 text-stone-500'
+                                }`}
+                              >
+                                {isCompleted ? '✓' : index + 1}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className={`text-xs font-bold ${
+                                    isCurrent
+                                      ? 'text-emerald-700'
+                                      : isCompleted
+                                        ? 'text-stone-900'
+                                        : 'text-stone-400'
+                                  }`}
+                                >
+                                  {step.label}
+                                  {isCurrent && (
+                                    <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                      <ChefHat className="h-3 w-3" />
+                                      Current
+                                    </span>
+                                  )}
+                                </p>
+                                {isCurrent && (
+                                  <p className="text-[11px] text-stone-500">
+                                    {step.hint}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Ordered Items Summary */}
+                      <div className="mt-3 rounded-xl bg-stone-50 px-3 py-2 text-xs text-stone-600">
+                        {order.items
+                          .map((i) => `${i.quantity}x ${i.name}`)
+                          .join(', ')}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Order Confirmation Receipt Modal */}
+      {latestOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setLatestOrder(null)}
+            className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs"
+          />
+
+          <div className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl">
+            <div className="bg-emerald-700 px-6 py-5 text-white">
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="h-6 w-6 shrink-0" />
+                  <div>
+                    <h2 className="text-lg font-bold">Order Confirmed!</h2>
+                    <p className="text-xs text-emerald-100">
+                      Your order has been sent to the manager.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setLatestOrder(null)}
+                  className="rounded-full p-1 text-emerald-100 transition hover:bg-emerald-600 hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="flex items-center justify-between rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3">
+                <div>
+                  <p className="text-xs font-medium uppercase tracking-wider text-amber-800">
+                    Order Token
+                  </p>
+                  <p className="text-2xl font-extrabold text-amber-900">
+                    {latestOrder.tokenNumber}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-medium text-stone-500">
+                    {latestOrder.tableNumber}
+                  </p>
+                  <p className="text-sm font-bold text-stone-900">
+                    {latestOrder.customerName}
+                  </p>
+                  <p className="mt-0.5 flex items-center justify-end gap-1 text-xs text-stone-500">
+                    <Clock className="h-3 w-3" />
+                    {latestOrder.createdAt}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  <Receipt className="h-3.5 w-3.5" />
+                  Items Ordered
+                </div>
+                <ul className="max-h-40 space-y-2 overflow-y-auto pr-1 text-sm">
+                  {latestOrder.items.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between text-stone-700"
+                    >
+                      <span>
+                        <span className="font-semibold text-stone-900">
+                          {item.quantity}x
+                        </span>{' '}
+                        {item.name}
+                      </span>
+                      <span className="font-medium text-stone-900">
+                        ₹{item.price * item.quantity}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="border-t border-stone-200 pt-3 space-y-1 text-sm">
+                <div className="flex justify-between text-stone-500">
+                  <span>Subtotal</span>
+                  <span>₹{latestOrder.subtotal}</span>
+                </div>
+                <div className="flex justify-between text-stone-500">
+                  <span>GST (5%)</span>
+                  <span>₹{latestOrder.gst}</span>
+                </div>
+                <div className="flex justify-between pt-1 text-base font-bold text-stone-900">
+                  <span>Total Paid / Payable</span>
+                  <span>₹{latestOrder.total}</span>
+                </div>
+              </div>
+
+              <div className="flex gap-2.5">
+                <button
+                  onClick={() => {
+                    setLatestOrder(null);
+                    setIsTrackerOpen(true);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-amber-700 py-3 text-xs font-bold text-white transition hover:bg-amber-800 cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Track Live Status
+                </button>
+                <button
+                  onClick={() => setLatestOrder(null)}
+                  className="flex-1 rounded-xl border border-stone-200 py-3 text-xs font-bold text-stone-700 transition hover:bg-stone-100 cursor-pointer"
+                >
+                  Back to Menu
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
