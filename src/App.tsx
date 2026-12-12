@@ -17,6 +17,7 @@ import CartDrawer from './components/CartDrawer';
 import { MENU_ITEMS as initialMenuItems } from './data/menuData';
 import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
 import { SplashScreen } from './components/SplashScreen';
+import { FlyToCart, type FlyTrigger } from './components/FlyToCart';
 
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
 const MENU_STORAGE_KEY = 'cafepilot_menu';
@@ -81,6 +82,7 @@ export default function App() {
   });
 
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
+  const [flyTrigger, setFlyTrigger] = useState<FlyTrigger | null>(null);
 
   // Listen for #admin hash changes in URL
   useEffect(() => {
@@ -145,6 +147,7 @@ export default function App() {
     : orders;
 
   const handleAddToCart = (item: MenuItem) => {
+    setFlyTrigger({ id: Date.now() + Math.random(), name: item.name });
     setCartItems((prev) => {
       const existing = prev.find((i) => i.id === item.id);
       if (existing) {
@@ -255,6 +258,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-stone-50">
       <SplashScreen />
+      <FlyToCart trigger={flyTrigger} />
       <Navbar
         cartCount={totalItems}
         activeOrdersCount={activeOrdersCount}
