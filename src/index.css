@@ -1,1 +1,148 @@
 @import "tailwindcss";
+
+/* CafePilot Interactive Sipping Splash Animations */
+@keyframes cpSteamWave {
+  0% {
+    transform: translateY(4px) scale(0.92);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(-7px) scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-14px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes cpCupSipTilt {
+  0%, 15% {
+    transform: rotate(0deg) translateY(0px);
+  }
+  32%, 68% {
+    transform: rotate(-16deg) translate(6px, 8px);
+  }
+  82%, 100% {
+    transform: rotate(0deg) translateY(0px) scale(1.03);
+  }
+}
+
+@keyframes cpStrawPop {
+  0%, 18% {
+    opacity: 0;
+    transform: scaleY(0);
+  }
+  30%, 70% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  82%, 100% {
+    opacity: 0;
+    transform: scaleY(0);
+  }
+}
+
+@keyframes cpSipDrop {
+  0% {
+    transform: translateY(-18px) scale(0.5);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(24px) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes cpWordmarkSip {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.92);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+  35%, 65% {
+    transform: translateY(-10px) scale(1.04);
+  }
+  75% {
+    transform: translateY(3px) scale(0.96);
+  }
+  86% {
+    transform: translateY(-6px) scale(1.08);
+  }
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+}
+
+@keyframes cpBadgePop {
+  0%, 58% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.7);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.08);
+  }
+  85%, 100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+@keyframes cpOrbitPulse {
+  0%, 100% {
+    transform: rotate(0deg) scale(1);
+  }
+  75% {
+    transform: rotate(-6deg) scale(1.05);
+  }
+}
+
+@keyframes cpProgressRun {
+  0% {
+    width: 0%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+.cp-steam-1 {
+  animation: cpSteamWave 1.6s ease-in-out infinite;
+}
+.cp-steam-2 {
+  animation: cpSteamWave 1.6s ease-in-out 0.45s infinite;
+}
+.cp-cup-sip {
+  transform-origin: 50% 60%;
+  animation: cpCupSipTilt 2.7s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+.cp-straw {
+  transform-origin: top center;
+  animation: cpStrawPop 2.7s ease-in-out forwards;
+}
+.cp-drop-1 {
+  animation: cpSipDrop 0.65s ease-in 0.85s 2 forwards;
+}
+.cp-drop-2 {
+  animation: cpSipDrop 0.65s ease-in 1.15s 2 forwards;
+}
+.cp-wordmark-sip {
+  animation: cpWordmarkSip 2.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.cp-badge-pop {
+  animation: cpBadgePop 2.7s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+.cp-orbit {
+  transform-origin: center;
+  animation: cpOrbitPulse 2.7s ease-in-out forwards;
+}
+.cp-progress {
+  animation: cpProgressRun 2.7s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
