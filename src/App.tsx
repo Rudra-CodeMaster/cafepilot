@@ -16,6 +16,7 @@ import AdminPage from './pages/AdminPage';
 import CartDrawer from './components/CartDrawer';
 import { MENU_ITEMS as initialMenuItems } from './data/menuData';
 import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
+import { SplashScreen } from './components/SplashScreen';
 
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
 const MENU_STORAGE_KEY = 'cafepilot_menu';
