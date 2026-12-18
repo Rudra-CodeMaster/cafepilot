@@ -1,9 +1,11 @@
 export type MenuCategory =
   | 'All'
-  | 'Coffee'
-  | 'Cold Brew'
-  | 'Snacks'
-  | 'Desserts';
+  | 'Hot Beverages'
+  | 'Cold Coffee & Shakes'
+  | 'Quick Bites & Fries'
+  | 'Burgers & Sandwiches'
+  | 'Pizza & Pasta'
+  | 'Desserts & Bakery';
 
 export interface MenuItem {
   id: string;

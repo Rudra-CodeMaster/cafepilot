@@ -10,10 +10,12 @@ interface MenuPageProps {
 
 const CATEGORIES: MenuCategory[] = [
   'All',
-  'Coffee',
-  'Cold Brew',
-  'Snacks',
-  'Desserts',
+  'Hot Beverages',
+  'Cold Coffee & Shakes',
+  'Quick Bites & Fries',
+  'Burgers & Sandwiches',
+  'Pizza & Pasta',
+  'Desserts & Bakery',
 ];
 
 export default function MenuPage({ items, onAddToCart }: MenuPageProps) {

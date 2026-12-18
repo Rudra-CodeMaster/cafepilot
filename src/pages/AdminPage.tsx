@@ -37,10 +37,12 @@ const NEXT_STATUS: Partial<Record<OrderStatus, { label: string; next: OrderStatu
 };
 
 const ITEM_CATEGORIES: Exclude<MenuCategory, 'All'>[] = [
-  'Coffee',
-  'Cold Brew',
-  'Snacks',
-  'Desserts',
+  'Hot Beverages',
+  'Cold Coffee & Shakes',
+  'Quick Bites & Fries',
+  'Burgers & Sandwiches',
+  'Pizza & Pasta',
+  'Desserts & Bakery',
 ];
 
 const DEFAULT_ITEM_IMAGE =
@@ -64,7 +66,7 @@ export default function AdminPage({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
-  const [category, setCategory] = useState<Exclude<MenuCategory, 'All'>>('Coffee');
+  const [category, setCategory] = useState<Exclude<MenuCategory, 'All'>>('Hot Beverages');
   const [image, setImage] = useState('');
   const [isVeg, setIsVeg] = useState(true);
   const [isBestseller, setIsBestseller] = useState(false);
@@ -82,7 +84,7 @@ export default function AdminPage({
     setName('');
     setDescription('');
     setPrice('');
-    setCategory('Coffee');
+    setCategory('Hot Beverages');
     setImage('');
     setIsVeg(true);
     setIsBestseller(false);

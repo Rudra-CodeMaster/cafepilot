@@ -20,7 +20,7 @@ import { SplashScreen } from './components/SplashScreen';
 import { FlyToCart, type FlyTrigger } from './components/FlyToCart';
 
 const ORDERS_STORAGE_KEY = 'cafepilot_orders';
-const MENU_STORAGE_KEY = 'cafepilot_menu';
+const MENU_STORAGE_KEY = 'cafepilot_menu_v2';
 const MANAGER_PIN = '1020';
 
 const ORDER_STEPS: {
