@@ -4,7 +4,7 @@ import uuid
 import qrcode
 from fastapi import FastAPI, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -17,6 +17,8 @@ models.Base.metadata.create_all(bind=engine)
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+STATIC_DIR = "static"
 
 app = FastAPI(title="CafePilot API", version="1.0.0")
 
@@ -36,14 +38,16 @@ def get_public_base_url(request: Request) -> str:
     if env_url:
         return env_url
     base = str(request.base_url).rstrip("/")
-    # Behind Render's reverse proxy, request.base_url can show http:// instead of https://
     if "onrender.com" in base and base.startswith("http://"):
         base = base.replace("http://", "https://", 1)
     return base
 
 
-@app.get("/")
-def root():
+# =======================
+# HEALTH CHECK
+# =======================
+@app.get("/health")
+def health():
     return {"message": "CafePilot Backend is running"}
 
 
@@ -465,3 +469,20 @@ def get_analytics(
         "best_selling_items": [{"name": name, "quantity_sold": qty} for name, qty in best_sellers],
         "category_revenue": [{"category": cat, "revenue": rev} for cat, rev in category_sales],
     }
+
+
+# =======================
+# SERVE REACT FRONTEND (static/)
+# =======================
+if os.path.isdir(STATIC_DIR):
+    assets_dir = os.path.join(STATIC_DIR, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/")
+    def serve_frontend():
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+else:
+    @app.get("/")
+    def root_fallback():
+        return {"message": "CafePilot Backend is running (static folder not found)"}
