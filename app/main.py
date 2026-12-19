@@ -2,9 +2,9 @@ import io
 import os
 import uuid
 import qrcode
-from fastapi import FastAPI, Depends, File, HTTPException, UploadFile, status
+from fastapi import FastAPI, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -31,25 +31,49 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 
+def get_public_base_url(request: Request) -> str:
+    env_url = os.getenv("BASE_URL", "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    base = str(request.base_url).rstrip("/")
+    # Behind Render's reverse proxy, request.base_url can show http:// instead of https://
+    if "onrender.com" in base and base.startswith("http://"):
+        base = base.replace("http://", "https://", 1)
+    return base
+
+
+@app.get("/")
+def root():
+    return {"message": "CafePilot Backend is running"}
+
+
 # =======================
 # IMAGE UPLOAD (Manager Protected)
 # =======================
 @app.post("/upload-image")
 async def upload_image(
+    request: Request,
     file: UploadFile = File(...),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
-        raise HTTPException(status_code=400, detail="Only jpg, jpeg, png, webp, gif images are allowed")
+        raise HTTPException(
+            status_code=400,
+            detail="Only jpg, jpeg, png, webp, gif images are allowed",
+        )
 
     filename = f"{uuid.uuid4()}{ext}"
     filepath = os.path.join(UPLOAD_DIR, filename)
     contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
     with open(filepath, "wb") as f:
         f.write(contents)
 
-    return {"image_url": f"/uploads/{filename}"}
+    base_url = get_public_base_url(request)
+    return {"image_url": f"{base_url}/uploads/{filename}"}
 
 
 # =======================
@@ -57,18 +81,19 @@ async def upload_image(
 # =======================
 @app.post("/auth/register", response_model=schemas.TokenResponse)
 def register_manager(payload: schemas.ManagerRegister, db: Session = Depends(get_db)):
-    existing = db.query(models.Manager).filter(models.Manager.email == payload.email).first()
+    email = payload.email.strip().lower()
+    existing = db.query(models.Manager).filter(func.lower(models.Manager.email) == email).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
-    cafe = models.Cafe(name=payload.cafe_name)
+    cafe = models.Cafe(name=payload.cafe_name.strip())
     db.add(cafe)
     db.flush()
 
     manager = models.Manager(
         cafe_id=cafe.id,
-        full_name=payload.full_name,
-        email=payload.email,
+        full_name=payload.full_name.strip(),
+        email=email,
         hashed_password=auth.hash_password(payload.password),
     )
     db.add(manager)
@@ -90,9 +115,13 @@ def login_manager(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
-    manager = db.query(models.Manager).filter(models.Manager.email == form_data.username).first()
+    email = form_data.username.strip().lower()
+    manager = db.query(models.Manager).filter(func.lower(models.Manager.email) == email).first()
     if not manager or not auth.verify_password(form_data.password, manager.hashed_password):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
 
     token = auth.create_access_token({"sub": str(manager.id), "cafe_id": manager.cafe_id})
     return {
@@ -113,8 +142,22 @@ def create_table(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
+    existing = db.query(models.Table).filter(
+        models.Table.cafe_id == manager.cafe_id,
+        models.Table.table_number == payload.table_number,
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Table {payload.table_number} already exists",
+        )
+
     token = str(uuid.uuid4())
-    table = models.Table(cafe_id=manager.cafe_id, table_number=payload.table_number, qr_token=token)
+    table = models.Table(
+        cafe_id=manager.cafe_id,
+        table_number=payload.table_number,
+        qr_token=token,
+    )
     db.add(table)
     db.commit()
     db.refresh(table)
@@ -131,7 +174,12 @@ def list_tables(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    tables = db.query(models.Table).filter(models.Table.cafe_id == manager.cafe_id).all()
+    tables = (
+        db.query(models.Table)
+        .filter(models.Table.cafe_id == manager.cafe_id)
+        .order_by(models.Table.table_number.asc())
+        .all()
+    )
     return [
         {
             "id": t.id,
@@ -150,7 +198,8 @@ def delete_table(
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
     table = db.query(models.Table).filter(
-        models.Table.id == table_id, models.Table.cafe_id == manager.cafe_id
+        models.Table.id == table_id,
+        models.Table.cafe_id == manager.cafe_id,
     ).first()
     if not table:
         raise HTTPException(status_code=404, detail="Table not found")
@@ -189,7 +238,12 @@ def validate_qr_token(qr_token: str, db: Session = Depends(get_db)):
 # =======================
 @app.get("/cafes/{cafe_id}/menu", response_model=list[schemas.MenuItemResponse])
 def get_menu(cafe_id: int, db: Session = Depends(get_db)):
-    return db.query(models.MenuItem).filter(models.MenuItem.cafe_id == cafe_id).all()
+    return (
+        db.query(models.MenuItem)
+        .filter(models.MenuItem.cafe_id == cafe_id)
+        .order_by(models.MenuItem.id.asc())
+        .all()
+    )
 
 
 @app.post("/menu", response_model=schemas.MenuItemResponse)
@@ -198,7 +252,13 @@ def add_menu_item(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    item = models.MenuItem(cafe_id=manager.cafe_id, **payload.dict())
+    data = payload.model_dump()
+    if isinstance(data.get("name"), str):
+        data["name"] = data["name"].strip()
+    if isinstance(data.get("image_url"), str):
+        data["image_url"] = data["image_url"].strip() or None
+
+    item = models.MenuItem(cafe_id=manager.cafe_id, **data)
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -213,12 +273,19 @@ def update_menu_item(
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
     item = db.query(models.MenuItem).filter(
-        models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id
+        models.MenuItem.id == item_id,
+        models.MenuItem.cafe_id == manager.cafe_id,
     ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
-    for field, value in payload.dict(exclude_unset=True).items():
+
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "name" and isinstance(value, str):
+            value = value.strip()
+        if field == "image_url" and isinstance(value, str):
+            value = value.strip() or None
         setattr(item, field, value)
+
     db.commit()
     db.refresh(item)
     return item
@@ -231,7 +298,8 @@ def delete_menu_item(
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
     item = db.query(models.MenuItem).filter(
-        models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id
+        models.MenuItem.id == item_id,
+        models.MenuItem.cafe_id == manager.cafe_id,
     ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
@@ -264,13 +332,18 @@ def place_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
 
     total = 0.0
     for entry in payload.items:
+        if entry.quantity <= 0:
+            raise HTTPException(status_code=400, detail="Quantity must be at least 1")
         menu_item = db.query(models.MenuItem).filter(
             models.MenuItem.id == entry.menu_item_id,
             models.MenuItem.cafe_id == table.cafe_id,
             models.MenuItem.is_available == True,
         ).first()
         if not menu_item:
-            raise HTTPException(status_code=404, detail=f"Menu item {entry.menu_item_id} unavailable")
+            raise HTTPException(
+                status_code=404,
+                detail=f"Menu item {entry.menu_item_id} unavailable",
+            )
         line_total = menu_item.price * entry.quantity
         total += line_total
         db.add(models.OrderItem(
@@ -326,16 +399,18 @@ def update_order_status(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    allowed = {"pending", "preparing", "completed", "cancelled"}
-    if payload.status not in allowed:
-        raise HTTPException(status_code=400, detail=f"Status must be one of {allowed}")
+    allowed = {"pending", "preparing", "ready", "served", "completed", "cancelled"}
+    new_status = payload.status.strip().lower()
+    if new_status not in allowed:
+        raise HTTPException(status_code=400, detail=f"Status must be one of {sorted(allowed)}")
 
     order = db.query(models.Order).filter(
-        models.Order.id == order_id, models.Order.cafe_id == manager.cafe_id
+        models.Order.id == order_id,
+        models.Order.cafe_id == manager.cafe_id,
     ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    order.status = payload.status
+    order.status = new_status
     db.commit()
     return {"order_id": order.id, "status": order.status}
 
@@ -390,20 +465,3 @@ def get_analytics(
         "best_selling_items": [{"name": name, "quantity_sold": qty} for name, qty in best_sellers],
         "category_revenue": [{"category": cat, "revenue": rev} for cat, rev in category_sales],
     }
-
-
-# =======================
-# SERVE REACT FRONTEND (Single URL)
-# =======================
-STATIC_DIR = "static"
-if os.path.isdir(STATIC_DIR):
-    assets_dir = os.path.join(STATIC_DIR, "assets")
-    if os.path.isdir(assets_dir):
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
-
-    @app.get("/{full_path:path}")
-    def serve_spa(full_path: str):
-        file_path = os.path.join(STATIC_DIR, full_path)
-        if full_path and os.path.isfile(file_path):
-            return FileResponse(file_path)
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
