@@ -1,16 +1,24 @@
+import calendar
 import io
 import os
 import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
 import qrcode
-from fastapi import FastAPI, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from sqlalchemy import func
+from sqlalchemy.orm import Session
 
-from . import models, schemas, auth
+from . import auth, models, schemas
 from .database import engine, get_db
 
 models.Base.metadata.create_all(bind=engine)
@@ -19,8 +27,9 @@ UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 STATIC_DIR = "static"
+IST = ZoneInfo("Asia/Kolkata")
 
-app = FastAPI(title="CafePilot API", version="1.0.0")
+app = FastAPI(title="CafePilot API", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,6 +42,9 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 
+# =======================
+# HELPERS
+# =======================
 def get_public_base_url(request: Request) -> str:
     env_url = os.getenv("BASE_URL", "").strip().rstrip("/")
     if env_url:
@@ -41,6 +53,481 @@ def get_public_base_url(request: Request) -> str:
     if "onrender.com" in base and base.startswith("http://"):
         base = base.replace("http://", "https://", 1)
     return base
+
+
+def to_ist(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST)
+
+
+def ist_day_bounds_utc(start_d: date, end_d: date) -> tuple[datetime, datetime]:
+    start_ist = datetime.combine(start_d, time.min, tzinfo=IST)
+    end_ist = datetime.combine(end_d + timedelta(days=1), time.min, tzinfo=IST)
+    return start_ist.astimezone(timezone.utc), end_ist.astimezone(timezone.utc)
+
+
+def resolve_period(
+    mode: str,
+    target_date: str | None = None,
+    year: int | None = None,
+    month: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    fy_start_month: int = 4,
+) -> tuple[date, date, str]:
+    today_ist = datetime.now(IST).date()
+    mode = (mode or "fy").strip().lower()
+    fy_start_month = max(1, min(12, int(fy_start_month or 4)))
+
+    if mode == "day":
+        d = date.fromisoformat(target_date) if target_date else today_ist
+        return d, d, f"Daily Report — {d.strftime('%d %b %Y')}"
+
+    if mode == "month":
+        y = year or today_ist.year
+        m = month or today_ist.month
+        m = max(1, min(12, m))
+        last_day = calendar.monthrange(y, m)[1]
+        s = date(y, m, 1)
+        e = date(y, m, last_day)
+        return s, e, f"Monthly Report — {s.strftime('%B %Y')}"
+
+    if mode == "range":
+        s = date.fromisoformat(start_date) if start_date else today_ist.replace(day=1)
+        e = date.fromisoformat(end_date) if end_date else today_ist
+        if e < s:
+            s, e = e, s
+        return s, e, f"Custom Range — {s.strftime('%d %b %Y')} to {e.strftime('%d %b %Y')}"
+
+    # Default: Financial / Calendar Year starting at fy_start_month
+    if year is None:
+        year = today_ist.year if today_ist.month >= fy_start_month else today_ist.year - 1
+    s = date(year, fy_start_month, 1)
+    end_month = 12 if fy_start_month == 1 else fy_start_month - 1
+    end_year = year if fy_start_month == 1 else year + 1
+    last_day = calendar.monthrange(end_year, end_month)[1]
+    e = date(end_year, end_month, last_day)
+    label_prefix = "Calendar Year" if fy_start_month == 1 else "Financial Year"
+    return s, e, f"{label_prefix} — {s.strftime('%b %Y')} to {e.strftime('%b %Y')}"
+
+
+def filter_orders_by_ist_dates(orders: list[models.Order], start_d: date, end_d: date) -> list[models.Order]:
+    result = []
+    for o in orders:
+        if not o.created_at:
+            continue
+        order_date_ist = to_ist(o.created_at).date()
+        if start_d <= order_date_ist <= end_d:
+            result.append(o)
+    return result
+
+
+def compute_analytics_payload(
+    db: Session,
+    cafe_id: int,
+    start_d: date,
+    end_d: date,
+    period_label: str,
+) -> dict:
+    all_orders = (
+        db.query(models.Order)
+        .filter(models.Order.cafe_id == cafe_id)
+        .order_by(models.Order.created_at.desc())
+        .all()
+    )
+
+    today_ist = datetime.now(IST).date()
+    today_orders = [
+        o for o in all_orders
+        if o.created_at and to_ist(o.created_at).date() == today_ist
+    ]
+    today_non_cancelled = [o for o in today_orders if o.status != "cancelled"]
+    today_active = [o for o in today_orders if o.status in {"pending", "preparing", "ready"}]
+
+    period_orders = [
+        o for o in filter_orders_by_ist_dates(all_orders, start_d, end_d)
+        if o.status != "cancelled"
+    ]
+
+    total_revenue = round(sum(o.total_amount for o in period_orders), 2)
+    total_orders = len(period_orders)
+    avg_order_value = round(total_revenue / total_orders, 2) if total_orders > 0 else 0.0
+
+    # Daily trend (for charts)
+    daily_map: dict[str, dict] = {}
+    for o in period_orders:
+        day_str = to_ist(o.created_at).date().isoformat()
+        if day_str not in daily_map:
+            daily_map[day_str] = {"date": day_str, "revenue": 0.0, "orders": 0}
+        daily_map[day_str]["revenue"] = round(daily_map[day_str]["revenue"] + o.total_amount, 2)
+        daily_map[day_str]["orders"] += 1
+    daily_trend = [daily_map[k] for k in sorted(daily_map.keys())]
+
+    # Item & Category breakdown
+    item_map: dict[str, dict] = {}
+    cat_map: dict[str, dict] = {}
+    order_rows = []
+    for o in period_orders:
+        dt_ist = to_ist(o.created_at)
+        items_summary = []
+        for oi in o.items:
+            name = oi.menu_item.name
+            cat = oi.menu_item.category or "Other"
+            line_rev = oi.quantity * oi.unit_price
+            items_summary.append(f"{name} x{oi.quantity}")
+
+            if name not in item_map:
+                item_map[name] = {"name": name, "category": cat, "quantity_sold": 0, "revenue": 0.0}
+            item_map[name]["quantity_sold"] += oi.quantity
+            item_map[name]["revenue"] = round(item_map[name]["revenue"] + line_rev, 2)
+
+            if cat not in cat_map:
+                cat_map[cat] = {"category": cat, "quantity_sold": 0, "revenue": 0.0}
+            cat_map[cat]["quantity_sold"] += oi.quantity
+            cat_map[cat]["revenue"] = round(cat_map[cat]["revenue"] + line_rev, 2)
+
+        order_rows.append({
+            "order_id": o.id,
+            "date": dt_ist.strftime("%Y-%m-%d"),
+            "time": dt_ist.strftime("%I:%M %p"),
+            "table_number": o.table.table_number,
+            "customer_name": o.customer_name or "Guest",
+            "status": o.status,
+            "total_amount": round(o.total_amount, 2),
+            "items_summary": ", ".join(items_summary),
+        })
+
+    best_selling_items = sorted(item_map.values(), key=lambda x: (-x["quantity_sold"], -x["revenue"]))
+    category_revenue = sorted(cat_map.values(), key=lambda x: -x["revenue"])
+
+    return {
+        "period_label": period_label,
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "today_date": today_ist.isoformat(),
+        "today_revenue": round(sum(o.total_amount for o in today_non_cancelled), 2),
+        "today_orders": len(today_non_cancelled),
+        "today_active_orders": len(today_active),
+        "total_revenue": total_revenue,
+        "total_orders": total_orders,
+        "average_order_value": avg_order_value,
+        "daily_trend": daily_trend,
+        "best_selling_items": best_selling_items,
+        "category_revenue": category_revenue,
+        "orders": order_rows,
+    }
+
+
+def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
+    wb = Workbook()
+
+    # CafePilot warm espresso / amber palette
+    DARK_BROWN = "451A03"
+    AMBER_HDR = "92400E"
+    AMBER_LIGHT = "FEF3C7"
+    CREAM_ZEBRA = "FFFBEB"
+    CARD_BORDER = "D97706"
+    BORDER_GRAY = "E7E5E4"
+    TEXT_DARK = "1C1917"
+    TEXT_MUTED = "57534E"
+    TOTAL_BG = "FDE68A"
+
+    thin_gray = Side(border_style="thin", color=BORDER_GRAY)
+    thin_amber = Side(border_style="medium", color=CARD_BORDER)
+    border_cell = Border(left=thin_gray, right=thin_gray, top=thin_gray, bottom=thin_gray)
+    border_card = Border(left=thin_amber, right=thin_amber, top=thin_amber, bottom=thin_amber)
+
+    fill_title = PatternFill("solid", fgColor=DARK_BROWN)
+    fill_hdr = PatternFill("solid", fgColor=AMBER_HDR)
+    fill_zebra = PatternFill("solid", fgColor=CREAM_ZEBRA)
+    fill_card = PatternFill("solid", fgColor=AMBER_LIGHT)
+    fill_total = PatternFill("solid", fgColor=TOTAL_BG)
+
+    font_title = Font(name="Calibri", size=18, bold=True, color="FFFFFF")
+    font_subtitle = Font(name="Calibri", size=11, italic=True, color="FDE68A")
+    font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    font_kpi_label = Font(name="Calibri", size=9, bold=True, color=TEXT_MUTED)
+    font_kpi_val = Font(name="Calibri", size=15, bold=True, color=DARK_BROWN)
+    font_body = Font(name="Calibri", size=10, color=TEXT_DARK)
+    font_bold = Font(name="Calibri", size=10, bold=True, color=TEXT_DARK)
+
+    CURRENCY_FMT = "₹#,##0.00"
+
+    # =====================
+    # SHEET 1: SUMMARY
+    # =====================
+    ws = wb.active
+    ws.title = "Summary"
+    ws.views.sheetView[0].showGridLines = False
+
+    ws.merge_cells("A1:F1")
+    ws["A1"] = f"{cafe_name} — Sales & Revenue Report"
+    ws["A1"].font = font_title
+    ws["A1"].fill = fill_title
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 38
+
+    ws.merge_cells("A2:F2")
+    ws["A2"] = f"{data['period_label']}  |  Generated: {datetime.now(IST).strftime('%d %b %Y, %I:%M %p IST')}"
+    ws["A2"].font = font_subtitle
+    ws["A2"].fill = fill_title
+    ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[2].height = 22
+
+    # KPI Cards
+    ws.row_dimensions[3].height = 14
+    top_item = data["best_selling_items"][0]["name"] if data["best_selling_items"] else "N/A"
+    kpis = [
+        ("A", "B", "TOTAL REVENUE", data["total_revenue"], CURRENCY_FMT),
+        ("C", "D", "TOTAL ORDERS", data["total_orders"], "#,##0"),
+        ("E", "F", "AVG ORDER VALUE", data["average_order_value"], CURRENCY_FMT),
+    ]
+    ws.row_dimensions[4].height = 18
+    ws.row_dimensions[5].height = 30
+    for c1, c2, lbl, val, num_fmt in kpis:
+        ws.merge_cells(f"{c1}4:{c2}4")
+        ws.merge_cells(f"{c1}5:{c2}5")
+        ws[f"{c1}4"] = lbl
+        ws[f"{c1}4"].font = font_kpi_label
+        ws[f"{c1}4"].fill = fill_card
+        ws[f"{c1}4"].alignment = Alignment(horizontal="center", vertical="bottom")
+        ws[f"{c1}5"] = val
+        ws[f"{c1}5"].font = font_kpi_val
+        ws[f"{c1}5"].fill = fill_card
+        ws[f"{c1}5"].number_format = num_fmt
+        ws[f"{c1}5"].alignment = Alignment(horizontal="center", vertical="center")
+        for col_let in (c1, c2):
+            ws[f"{col_let}4"].border = Border(
+                left=thin_amber if col_let == c1 else None,
+                right=thin_amber if col_let == c2 else None,
+                top=thin_amber,
+            )
+            ws[f"{col_let}5"].border = Border(
+                left=thin_amber if col_let == c1 else None,
+                right=thin_amber if col_let == c2 else None,
+                bottom=thin_amber,
+            )
+
+    ws.row_dimensions[6].height = 10
+    ws.merge_cells("A7:F7")
+    ws["A7"] = f"Top Selling Item: {top_item}   |   Date Window: {data['start_date']} to {data['end_date']}"
+    ws["A7"].font = font_bold
+    ws["A7"].fill = fill_zebra
+    ws["A7"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[7].height = 24
+
+    # Daily Trend Table on Summary
+    ws.row_dimensions[8].height = 12
+    headers_sum = ["Date", "Orders", "Revenue (₹)"]
+    for idx, h in enumerate(headers_sum, start=1):
+        cell = ws.cell(row=9, column=idx, value=h)
+        cell.font = font_hdr
+        cell.fill = fill_hdr
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border_cell
+    ws.row_dimensions[9].height = 24
+
+    trend_start = 10
+    trend = data["daily_trend"]
+    if trend:
+        for i, row in enumerate(trend):
+            r = trend_start + i
+            ws.cell(row=r, column=1, value=row["date"]).alignment = Alignment(horizontal="center")
+            ws.cell(row=r, column=2, value=row["orders"]).alignment = Alignment(horizontal="center")
+            rev_c = ws.cell(row=r, column=3, value=row["revenue"])
+            rev_c.number_format = CURRENCY_FMT
+            rev_c.alignment = Alignment(horizontal="right")
+            for col_i in range(1, 4):
+                c = ws.cell(row=r, column=col_i)
+                c.font = font_body
+                c.border = border_cell
+                if i % 2 == 1:
+                    c.fill = fill_zebra
+        trend_end = trend_start + len(trend) - 1
+        tot_r = trend_end + 1
+        ws.cell(row=tot_r, column=1, value="TOTAL").font = font_bold
+        ws.cell(row=tot_r, column=2, value=f"=SUM(B{trend_start}:B{trend_end})").font = font_bold
+        tot_rev = ws.cell(row=tot_r, column=3, value=f"=SUM(C{trend_start}:C{trend_end})")
+        tot_rev.font = font_bold
+        tot_rev.number_format = CURRENCY_FMT
+        for col_i in range(1, 4):
+            c = ws.cell(row=tot_r, column=col_i)
+            c.fill = fill_total
+            c.border = border_cell
+            c.alignment = Alignment(horizontal="right" if col_i == 3 else "center")
+
+        # Embedded Bar Chart
+        chart = BarChart()
+        chart.type = "col"
+        chart.style = 10
+        chart.title = "Daily Revenue Trend (₹)"
+        chart.y_axis.title = "Revenue (₹)"
+        chart.x_axis.title = "Date"
+        chart.legend = None
+        data_ref = Reference(ws, min_col=3, min_row=9, max_row=trend_end)
+        cats_ref = Reference(ws, min_col=1, min_row=trend_start, max_row=trend_end)
+        chart.add_data(data_ref, titles_from_data=True)
+        chart.set_categories(cats_ref)
+        chart.series[0].graphicalProperties.solidFill = "B45309"
+        chart.width = 16
+        chart.height = 10
+        ws.add_chart(chart, "E9")
+    else:
+        ws.cell(row=trend_start, column=1, value="No orders in this period").font = font_body
+
+    for col_let, w in [("A", 16), ("B", 12), ("C", 16), ("D", 14), ("E", 16), ("F", 16)]:
+        ws.column_dimensions[col_let].width = w
+
+    # =====================
+    # SHEET 2: ORDERS
+    # =====================
+    ws_ord = wb.create_sheet("Orders")
+    ord_headers = ["Order #", "Date (IST)", "Time", "Table", "Customer", "Status", "Items", "Total (₹)"]
+    ws_ord.append(ord_headers)
+    ws_ord.row_dimensions[1].height = 26
+    for col_i in range(1, len(ord_headers) + 1):
+        c = ws_ord.cell(row=1, column=col_i)
+        c.font = font_hdr
+        c.fill = fill_hdr
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border_cell
+
+    for i, o in enumerate(data["orders"], start=2):
+        ws_ord.append([
+            o["order_id"],
+            o["date"],
+            o["time"],
+            f"Table {o['table_number']}",
+            o["customer_name"],
+            o["status"].title(),
+            o["items_summary"],
+            o["total_amount"],
+        ])
+        for col_i in range(1, len(ord_headers) + 1):
+            c = ws_ord.cell(row=i, column=col_i)
+            c.font = font_body
+            c.border = border_cell
+            if i % 2 == 1:
+                c.fill = fill_zebra
+            if col_i == 8:
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+            elif col_i in (1, 2, 3, 4, 6):
+                c.alignment = Alignment(horizontal="center")
+
+    if data["orders"]:
+        last_r = len(data["orders"]) + 1
+        ws_ord.cell(row=last_r + 1, column=7, value="TOTAL").font = font_bold
+        ws_ord.cell(row=last_r + 1, column=7).alignment = Alignment(horizontal="right")
+        t_cell = ws_ord.cell(row=last_r + 1, column=8, value=f"=SUM(H2:H{last_r})")
+        t_cell.font = font_bold
+        t_cell.number_format = CURRENCY_FMT
+        t_cell.alignment = Alignment(horizontal="right")
+        for col_i in range(1, 9):
+            ws_ord.cell(row=last_r + 1, column=col_i).fill = fill_total
+            ws_ord.cell(row=last_r + 1, column=col_i).border = border_cell
+
+    ws_ord.freeze_panes = "A2"
+    ws_ord.auto_filter.ref = f"A1:H{max(1, len(data['orders']) + 1)}"
+    for col_i, w in enumerate([10, 14, 12, 12, 18, 12, 42, 15], start=1):
+        ws_ord.column_dimensions[get_column_letter(col_i)].width = w
+
+    # =====================
+    # SHEET 3: ITEM BREAKDOWN
+    # =====================
+    ws_item = wb.create_sheet("Item Breakdown")
+    item_headers = ["Item Name", "Category", "Qty Sold", "Revenue (₹)"]
+    ws_item.append(item_headers)
+    ws_item.row_dimensions[1].height = 26
+    for col_i in range(1, 5):
+        c = ws_item.cell(row=1, column=col_i)
+        c.font = font_hdr
+        c.fill = fill_hdr
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border_cell
+
+    for i, it in enumerate(data["best_selling_items"], start=2):
+        ws_item.append([it["name"], it["category"], it["quantity_sold"], it["revenue"]])
+        for col_i in range(1, 5):
+            c = ws_item.cell(row=i, column=col_i)
+            c.font = font_body
+            c.border = border_cell
+            if i % 2 == 1:
+                c.fill = fill_zebra
+            if col_i == 3:
+                c.alignment = Alignment(horizontal="center")
+            elif col_i == 4:
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+
+    if data["best_selling_items"]:
+        last_r = len(data["best_selling_items"]) + 1
+        ws_item.cell(row=last_r + 1, column=2, value="TOTAL").font = font_bold
+        ws_item.cell(row=last_r + 1, column=3, value=f"=SUM(C2:C{last_r})").font = font_bold
+        ws_item.cell(row=last_r + 1, column=3).alignment = Alignment(horizontal="center")
+        tr = ws_item.cell(row=last_r + 1, column=4, value=f"=SUM(D2:D{last_r})")
+        tr.font = font_bold
+        tr.number_format = CURRENCY_FMT
+        tr.alignment = Alignment(horizontal="right")
+        for col_i in range(1, 5):
+            ws_item.cell(row=last_r + 1, column=col_i).fill = fill_total
+            ws_item.cell(row=last_r + 1, column=col_i).border = border_cell
+
+    ws_item.freeze_panes = "A2"
+    ws_item.auto_filter.ref = f"A1:D{max(1, len(data['best_selling_items']) + 1)}"
+    for col_i, w in enumerate([28, 22, 12, 16], start=1):
+        ws_item.column_dimensions[get_column_letter(col_i)].width = w
+
+    # =====================
+    # SHEET 4: CATEGORY SALES
+    # =====================
+    ws_cat = wb.create_sheet("Category Sales")
+    cat_headers = ["Category", "Qty Sold", "Revenue (₹)"]
+    ws_cat.append(cat_headers)
+    ws_cat.row_dimensions[1].height = 26
+    for col_i in range(1, 4):
+        c = ws_cat.cell(row=1, column=col_i)
+        c.font = font_hdr
+        c.fill = fill_hdr
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border_cell
+
+    for i, cat in enumerate(data["category_revenue"], start=2):
+        ws_cat.append([cat["category"], cat["quantity_sold"], cat["revenue"]])
+        for col_i in range(1, 4):
+            c = ws_cat.cell(row=i, column=col_i)
+            c.font = font_body
+            c.border = border_cell
+            if i % 2 == 1:
+                c.fill = fill_zebra
+            if col_i == 2:
+                c.alignment = Alignment(horizontal="center")
+            elif col_i == 3:
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+
+    if data["category_revenue"]:
+        last_r = len(data["category_revenue"]) + 1
+        ws_cat.cell(row=last_r + 1, column=1, value="TOTAL").font = font_bold
+        ws_cat.cell(row=last_r + 1, column=2, value=f"=SUM(B2:B{last_r})").font = font_bold
+        ws_cat.cell(row=last_r + 1, column=2).alignment = Alignment(horizontal="center")
+        tr = ws_cat.cell(row=last_r + 1, column=3, value=f"=SUM(C2:C{last_r})")
+        tr.font = font_bold
+        tr.number_format = CURRENCY_FMT
+        tr.alignment = Alignment(horizontal="right")
+        for col_i in range(1, 4):
+            ws_cat.cell(row=last_r + 1, column=col_i).fill = fill_total
+            ws_cat.cell(row=last_r + 1, column=col_i).border = border_cell
+
+    ws_cat.freeze_panes = "A2"
+    for col_i, w in enumerate([26, 14, 18], start=1):
+        ws_cat.column_dimensions[get_column_letter(col_i)].width = w
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
 
 
 # =======================
@@ -317,7 +804,7 @@ def delete_menu_item(
 
 
 # =======================
-# ORDERS
+# ORDERS (Supports ?scope=today for IST current-day Live Orders)
 # =======================
 @app.post("/orders")
 def place_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
@@ -374,6 +861,9 @@ def place_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
 
 @app.get("/orders")
 def get_orders(
+    scope: str = Query("all", description="Use 'today' for current IST day only"),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
@@ -383,6 +873,16 @@ def get_orders(
         .order_by(models.Order.created_at.desc())
         .all()
     )
+
+    if scope.strip().lower() == "today":
+        today_ist = datetime.now(IST).date()
+        orders = filter_orders_by_ist_dates(orders, today_ist, today_ist)
+    elif start_date or end_date:
+        today_ist = datetime.now(IST).date()
+        s = date.fromisoformat(start_date) if start_date else date(2000, 1, 1)
+        e = date.fromisoformat(end_date) if end_date else today_ist
+        orders = filter_orders_by_ist_dates(orders, s, e)
+
     return [
         {
             "order_id": o.id,
@@ -424,55 +924,64 @@ def update_order_status(
 
 
 # =======================
-# ANALYTICS
+# ANALYTICS & STYLED EXCEL EXPORT
 # =======================
 @app.get("/analytics")
 def get_analytics(
+    mode: str = Query("fy", description="day | month | fy | range"),
+    target_date: str | None = Query(None, alias="date"),
+    year: int | None = Query(None),
+    month: int | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    fy_start_month: int = Query(4, ge=1, le=12),
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    orders = db.query(models.Order).filter(
-        models.Order.cafe_id == manager.cafe_id,
-        models.Order.status != "cancelled",
-    ).all()
-
-    total_revenue = sum(o.total_amount for o in orders)
-    total_orders = len(orders)
-    avg_order_value = round(total_revenue / total_orders, 2) if total_orders > 0 else 0
-
-    best_sellers = (
-        db.query(
-            models.MenuItem.name,
-            func.sum(models.OrderItem.quantity).label("quantity_sold"),
-        )
-        .join(models.OrderItem, models.MenuItem.id == models.OrderItem.menu_item_id)
-        .join(models.Order, models.Order.id == models.OrderItem.order_id)
-        .filter(models.Order.cafe_id == manager.cafe_id, models.Order.status != "cancelled")
-        .group_by(models.MenuItem.name)
-        .order_by(func.sum(models.OrderItem.quantity).desc())
-        .limit(5)
-        .all()
+    start_d, end_d, label = resolve_period(
+        mode=mode,
+        target_date=target_date,
+        year=year,
+        month=month,
+        start_date=start_date,
+        end_date=end_date,
+        fy_start_month=fy_start_month,
     )
+    return compute_analytics_payload(db, manager.cafe_id, start_d, end_d, label)
 
-    category_sales = (
-        db.query(
-            models.MenuItem.category,
-            func.sum(models.OrderItem.quantity * models.OrderItem.unit_price).label("revenue"),
-        )
-        .join(models.OrderItem, models.MenuItem.id == models.OrderItem.menu_item_id)
-        .join(models.Order, models.Order.id == models.OrderItem.order_id)
-        .filter(models.Order.cafe_id == manager.cafe_id, models.Order.status != "cancelled")
-        .group_by(models.MenuItem.category)
-        .all()
+
+@app.get("/analytics/export")
+def export_analytics_excel(
+    mode: str = Query("fy", description="day | month | fy | range"),
+    target_date: str | None = Query(None, alias="date"),
+    year: int | None = Query(None),
+    month: int | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    fy_start_month: int = Query(4, ge=1, le=12),
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    start_d, end_d, label = resolve_period(
+        mode=mode,
+        target_date=target_date,
+        year=year,
+        month=month,
+        start_date=start_date,
+        end_date=end_date,
+        fy_start_month=fy_start_month,
     )
+    data = compute_analytics_payload(db, manager.cafe_id, start_d, end_d, label)
+    cafe = db.query(models.Cafe).filter(models.Cafe.id == manager.cafe_id).first()
+    cafe_name = cafe.name if cafe else "CafePilot"
 
-    return {
-        "total_revenue": total_revenue,
-        "total_orders": total_orders,
-        "average_order_value": avg_order_value,
-        "best_selling_items": [{"name": name, "quantity_sold": qty} for name, qty in best_sellers],
-        "category_revenue": [{"category": cat, "revenue": rev} for cat, rev in category_sales],
-    }
+    buf = build_styled_excel(data, cafe_name)
+    filename = f"CafePilot_Sales_{start_d.isoformat()}_to_{end_d.isoformat()}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # =======================
