@@ -18,10 +18,21 @@ import { MENU_ITEMS as initialMenuItems } from './data/menuData';
 import type { CartItem, MenuItem, Order, OrderStatus } from './types/menu';
 import { SplashScreen } from './components/SplashScreen';
 import { FlyToCart, type FlyTrigger } from './components/FlyToCart';
+import {
+  apiAddMenuItem,
+  apiDeleteMenuItem,
+  apiFetchOrders,
+  apiPlaceOrder,
+  apiToggleMenuStock,
+  apiUpdateMenuItem,
+  apiUpdateOrderStatus,
+  fetchMenu,
+  isManagerLoggedIn,
+  loginManager,
+  logoutManager,
+} from './lib/api';
 
-const ORDERS_STORAGE_KEY = 'cafepilot_orders';
-const MENU_STORAGE_KEY = 'cafepilot_menu_v2';
-const MANAGER_PIN = '1020';
+const DEFAULT_QR_TOKEN = '48ff225c-9d5d-430f-bfa5-a721afda4adc';
 
 const ORDER_STEPS: {
   status: OrderStatus;
@@ -54,97 +65,78 @@ export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.hash === '#admin'
   );
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState(false);
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(() => isManagerLoggedIn());
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(MENU_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : initialMenuItems;
-    } catch {
-      return initialMenuItems;
-    }
-  });
-
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(initialMenuItems);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
   const [tokenSearch, setTokenSearch] = useState('');
-
-  const [orders, setOrders] = useState<Order[]>(() => {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [myOrderIds, setMyOrderIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem(ORDERS_STORAGE_KEY);
+      const saved = localStorage.getItem('cafepilot_my_order_ids');
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
-
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
   const [flyTrigger, setFlyTrigger] = useState<FlyTrigger | null>(null);
 
-  // Listen for #admin hash changes in URL
+  // Auto-refresh menu every 3 seconds so stock, image, and price updates sync live
   useEffect(() => {
-    const handleHashChange = () => {
-      const isAdmin = window.location.hash === '#admin';
-      setIsAdminRoute(isAdmin);
-      if (!isAdmin) {
-        setIsAdminUnlocked(false);
-        setPinInput('');
-        setPinError(false);
-      }
+    const loadMenu = () => {
+      fetchMenu()
+        .then((items) => {
+          if (items.length > 0) setMenuItems(items);
+        })
+        .catch(() => {});
     };
 
+    loadMenu();
+    const interval = setInterval(loadMenu, 3000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Auto-refresh orders every 3 seconds when manager token is present
+  useEffect(() => {
+    if (!isAdminUnlocked) return;
+
+    const loadOrders = () => {
+      apiFetchOrders()
+        .then((data) => setOrders(data))
+        .catch(() => {});
+    };
+
+    loadOrders();
+    const interval = setInterval(loadOrders, 3000);
+    return () => clearInterval(interval);
+  }, [isAdminUnlocked]);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setIsAdminRoute(window.location.hash === '#admin');
+    };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // Sync live updates across tabs (Manager tab <-> Customer tab)
-  useEffect(() => {
-    const handleStorageSync = (e: StorageEvent) => {
-      if (e.key === ORDERS_STORAGE_KEY && e.newValue) {
-        try {
-          setOrders(JSON.parse(e.newValue));
-        } catch {
-          // ignore malformed storage
-        }
-      }
-      if (e.key === MENU_STORAGE_KEY && e.newValue) {
-        try {
-          setMenuItems(JSON.parse(e.newValue));
-        } catch {
-          // ignore malformed storage
-        }
-      }
-    };
-
-    window.addEventListener('storage', handleStorageSync);
-    return () => window.removeEventListener('storage', handleStorageSync);
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
-  }, [orders]);
-
-  useEffect(() => {
-    localStorage.setItem(MENU_STORAGE_KEY, JSON.stringify(menuItems));
-  }, [menuItems]);
-
   const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
-  const activeOrdersCount = orders.filter((o) => o.status !== 'Served').length;
+  const myActiveOrdersCount = orders.filter(
+    (o) => myOrderIds.includes(o.id) && o.status !== 'Served'
+  ).length;
 
   const trackedOrders = tokenSearch.trim()
     ? orders.filter(
         (o) =>
-          o.tokenNumber
-            .toLowerCase()
-            .includes(tokenSearch.trim().toLowerCase()) ||
-          o.customerName
-            .toLowerCase()
-            .includes(tokenSearch.trim().toLowerCase())
+          o.tokenNumber.toLowerCase() === tokenSearch.trim().toLowerCase()
       )
-    : orders;
+    : orders.filter((o) => myOrderIds.includes(o.id));
 
   const handleAddToCart = (item: MenuItem) => {
     setFlyTrigger({ id: Date.now() + Math.random(), name: item.name });
@@ -173,85 +165,130 @@ export default function App() {
     setCartItems((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handlePlaceOrder = (customerName: string, tableNumber: string) => {
+  const handlePlaceOrder = async (customerName: string, tableNumber: string) => {
+    const params = new URLSearchParams(window.location.search);
+    const qrToken = params.get('qr') || DEFAULT_QR_TOKEN;
+
     const subtotal = cartItems.reduce(
       (sum, item) => sum + item.price * item.quantity,
       0
     );
     const gst = Math.round(subtotal * 0.05);
     const total = subtotal + gst;
-    const tokenNumber = `#CP-${101 + orders.length}`;
 
-    const newOrder: Order = {
-      id: crypto.randomUUID(),
-      tokenNumber,
-      customerName,
-      tableNumber,
-      items: cartItems,
-      subtotal,
-      gst,
-      total,
-      status: 'Pending',
-      createdAt: new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    };
+    try {
+      const res = await apiPlaceOrder(qrToken, cartItems, customerName);
+      const newOrder: Order = {
+        id: String(res.order_id),
+        tokenNumber: `#CP-${100 + Number(res.order_id)}`,
+        customerName,
+        tableNumber,
+        items: cartItems,
+        subtotal,
+        gst,
+        total,
+        status: 'Pending',
+        createdAt: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      };
 
-    setOrders((prev) => [newOrder, ...prev]);
-    setCartItems([]);
-    setIsCartOpen(false);
-    setLatestOrder(newOrder);
+      setOrders((prev) => [newOrder, ...prev]);
+      setMyOrderIds((prev) => {
+        const updated = [newOrder.id, ...prev];
+        localStorage.setItem('cafepilot_my_order_ids', JSON.stringify(updated));
+        return updated;
+      });
+      setCartItems([]);
+      setIsCartOpen(false);
+      setLatestOrder(newOrder);
+    } catch (err: any) {
+      alert(err.message || 'Could not place order. Make sure the backend is running.');
+    }
   };
 
-  const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
-    setOrders((prev) =>
-      prev.map((order) =>
-        order.id === orderId ? { ...order, status } : order
-      )
-    );
+  const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
+    try {
+      await apiUpdateOrderStatus(orderId, status);
+      setOrders((prev) =>
+        prev.map((order) =>
+          order.id === orderId ? { ...order, status } : order
+        )
+      );
+    } catch (err: any) {
+      alert(err.message || 'Failed to update order status');
+    }
   };
 
-  const handleToggleStock = (itemId: string) => {
-    setMenuItems((prev) =>
-      prev.map((item) =>
-        item.id === itemId ? { ...item, inStock: !item.inStock } : item
-      )
-    );
+  const handleToggleStock = async (itemId: string) => {
+    const target = menuItems.find((i) => i.id === itemId);
+    if (!target) return;
+    try {
+      await apiToggleMenuStock(itemId, !target.inStock);
+      setMenuItems((prev) =>
+        prev.map((item) =>
+          item.id === itemId ? { ...item, inStock: !item.inStock } : item
+        )
+      );
+    } catch (err: any) {
+      alert(err.message || 'Failed to update stock status');
+    }
   };
 
-  const handleAddMenuItem = (newItem: Omit<MenuItem, 'id'>) => {
-    const itemWithId: MenuItem = {
-      ...newItem,
-      id: `item-${Date.now()}`,
-    };
-    setMenuItems((prev) => [itemWithId, ...prev]);
+  const handleAddMenuItem = async (newItem: Omit<MenuItem, 'id'>) => {
+    try {
+      const created = await apiAddMenuItem(newItem);
+      const itemWithId: MenuItem = {
+        ...newItem,
+        id: String(created.id),
+      };
+      setMenuItems((prev) => [itemWithId, ...prev]);
+    } catch (err: any) {
+      alert(err.message || 'Failed to add menu item');
+    }
   };
 
-  const handleUpdateMenuItem = (updatedItem: MenuItem) => {
-    setMenuItems((prev) =>
-      prev.map((item) => (item.id === updatedItem.id ? updatedItem : item))
-    );
+  const handleUpdateMenuItem = async (updatedItem: MenuItem) => {
+    try {
+      await apiUpdateMenuItem(updatedItem);
+      setMenuItems((prev) =>
+        prev.map((item) => (item.id === updatedItem.id ? updatedItem : item))
+      );
+    } catch (err: any) {
+      alert(err.message || 'Failed to update menu item');
+    }
   };
 
-  const handleDeleteMenuItem = (itemId: string) => {
-    setMenuItems((prev) => prev.filter((item) => item.id !== itemId));
+  const handleDeleteMenuItem = async (itemId: string) => {
+    try {
+      await apiDeleteMenuItem(itemId);
+      setMenuItems((prev) => prev.filter((item) => item.id !== itemId));
+    } catch (err: any) {
+      alert(err.message || 'Failed to delete menu item');
+    }
   };
 
-  const handlePinSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinInput === MANAGER_PIN) {
+    setAuthError('');
+    setIsLoggingIn(true);
+    try {
+      await loginManager(emailInput.trim(), passwordInput);
       setIsAdminUnlocked(true);
-      setPinError(false);
-    } else {
-      setPinError(true);
-      setPinInput('');
+      setEmailInput('');
+      setPasswordInput('');
+    } catch (err: any) {
+      setAuthError(err.message || 'Invalid email or password');
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
   const handleExitAdmin = () => {
     window.location.hash = '';
     setIsAdminRoute(false);
+    logoutManager();
     setIsAdminUnlocked(false);
   };
 
@@ -261,7 +298,7 @@ export default function App() {
       <FlyToCart trigger={flyTrigger} />
       <Navbar
         cartCount={totalItems}
-        activeOrdersCount={activeOrdersCount}
+        activeOrdersCount={myActiveOrdersCount}
         isAdminView={isAdminRoute}
         onCartClick={() => setIsCartOpen(true)}
         onTrackClick={() => setIsTrackerOpen(true)}
@@ -282,44 +319,56 @@ export default function App() {
         ) : (
           <main className="mx-auto flex min-h-[75vh] max-w-sm items-center justify-center px-4">
             <form
-              onSubmit={handlePinSubmit}
+              onSubmit={handleLoginSubmit}
               className="w-full rounded-3xl border border-stone-200 bg-white p-7 text-center shadow-sm"
             >
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-800">
                 <Lock className="h-6 w-6" />
               </div>
               <h1 className="mt-4 text-xl font-bold text-stone-900">
-                Manager Access
+                Manager Login
               </h1>
               <p className="mt-1 text-xs text-stone-500">
-                Enter 4-digit PIN to open the kitchen &amp; order dashboard.
+                Sign in with your CafePilot manager account.
               </p>
 
               <input
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
+                type="email"
+                required
                 autoFocus
-                value={pinInput}
+                value={emailInput}
                 onChange={(e) => {
-                  setPinInput(e.target.value);
-                  setPinError(false);
+                  setEmailInput(e.target.value);
+                  setAuthError('');
                 }}
-                placeholder="••••"
-                className="mt-5 w-full rounded-xl border border-stone-300 bg-stone-50 py-3 text-center text-2xl font-bold tracking-[0.5em] text-stone-900 outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                placeholder="Manager email"
+                className="mt-5 w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
               />
 
-              {pinError && (
+              <input
+                type="password"
+                required
+                value={passwordInput}
+                onChange={(e) => {
+                  setPasswordInput(e.target.value);
+                  setAuthError('');
+                }}
+                placeholder="Password"
+                className="mt-3 w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+              />
+
+              {authError && (
                 <p className="mt-2 text-xs font-semibold text-red-600">
-                  Incorrect PIN. Try again.
+                  {authError}
                 </p>
               )}
 
               <button
                 type="submit"
-                className="mt-5 w-full rounded-xl bg-stone-900 py-3 text-sm font-semibold text-white transition hover:bg-stone-800 cursor-pointer"
+                disabled={isLoggingIn}
+                className="mt-5 w-full rounded-xl bg-stone-900 py-3 text-sm font-semibold text-white transition hover:bg-stone-800 disabled:opacity-60 cursor-pointer"
               >
-                Unlock Panel
+                {isLoggingIn ? 'Signing in...' : 'Sign In'}
               </button>
             </form>
           </main>
@@ -339,7 +388,6 @@ export default function App() {
         </>
       )}
 
-      {/* CUSTOMER LIVE ORDER TRACKER MODAL */}
       {isTrackerOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
@@ -348,7 +396,6 @@ export default function App() {
           />
 
           <div className="relative z-10 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
-            {/* Header */}
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4">
               <div>
                 <h2 className="text-lg font-bold text-stone-900">
@@ -366,7 +413,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Search by Token or Name */}
             <div className="border-b border-stone-100 bg-stone-50 px-6 py-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
@@ -374,22 +420,25 @@ export default function App() {
                   type="text"
                   value={tokenSearch}
                   onChange={(e) => setTokenSearch(e.target.value)}
-                  placeholder="Search token (e.g. #CP-101) or name..."
+                  placeholder="Enter exact token (e.g. #CP-104)..."
                   className="w-full rounded-xl border border-stone-200 bg-white py-2 pl-9 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700"
                 />
               </div>
             </div>
 
-            {/* Tracked Orders List */}
             <div className="flex-1 space-y-4 overflow-y-auto p-6">
               {trackedOrders.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-stone-300 py-12 text-center">
                   <Utensils className="mx-auto h-7 w-7 text-stone-400" />
                   <p className="mt-2 text-sm font-semibold text-stone-700">
-                    No active orders found
+                    {tokenSearch.trim()
+                      ? 'No order matched that exact token'
+                      : 'No orders placed from this device yet'}
                   </p>
                   <p className="mt-1 text-xs text-stone-500">
-                    Place an order from the menu to track it live here.
+                    {tokenSearch.trim()
+                      ? 'Double-check your token number (e.g. #CP-104).'
+                      : 'Place an order from the menu to track it live here.'}
                   </p>
                 </div>
               ) : (
@@ -403,7 +452,6 @@ export default function App() {
                       key={order.id}
                       className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
                     >
-                      {/* Top Row */}
                       <div className="flex items-start justify-between">
                         <div>
                           <div className="flex items-center gap-2">
@@ -424,7 +472,6 @@ export default function App() {
                         </span>
                       </div>
 
-                      {/* 4-Step Live Status Stepper */}
                       <div className="mt-4 space-y-2.5 border-t border-stone-100 pt-3">
                         {ORDER_STEPS.map((step, index) => {
                           const isCompleted = index <= currentStepIndex;
@@ -473,7 +520,6 @@ export default function App() {
                         })}
                       </div>
 
-                      {/* Ordered Items Summary */}
                       <div className="mt-3 rounded-xl bg-stone-50 px-3 py-2 text-xs text-stone-600">
                         {order.items
                           .map((i) => `${i.quantity}x ${i.name}`)
@@ -488,7 +534,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Order Confirmation Receipt Modal */}
       {latestOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div

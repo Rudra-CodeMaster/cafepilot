@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Hash, Minus, Plus, ShoppingBag, Trash2, User, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Hash, Lock, Minus, Plus, ShoppingBag, Trash2, User, X } from 'lucide-react';
 import type { CartItem } from '../types/menu';
+import { apiFetchTables, apiValidateQR } from '../lib/api';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -11,7 +12,7 @@ interface CartDrawerProps {
   onPlaceOrder: (customerName: string, tableNumber: string) => void;
 }
 
-const TABLE_OPTIONS = [
+const FALLBACK_TABLES = [
   'Table 1',
   'Table 2',
   'Table 3',
@@ -32,7 +33,45 @@ export default function CartDrawer({
   onPlaceOrder,
 }: CartDrawerProps) {
   const [customerName, setCustomerName] = useState('');
+  const [tableOptions, setTableOptions] = useState<string[]>(FALLBACK_TABLES);
   const [tableNumber, setTableNumber] = useState('Table 1');
+  const [isQrLocked, setIsQrLocked] = useState(false);
+
+  useEffect(() => {
+    const qrToken = new URLSearchParams(window.location.search).get('qr');
+
+    if (qrToken) {
+      apiValidateQR(qrToken)
+        .then((data: { table_number?: number }) => {
+          if (data?.table_number !== undefined) {
+            setTableNumber(`Table ${data.table_number}`);
+            setIsQrLocked(true);
+          }
+        })
+        .catch(() => {
+          setIsQrLocked(false);
+        });
+      return;
+    }
+
+    setIsQrLocked(false);
+    if (!isOpen) return;
+
+    apiFetchTables()
+      .then((rows: { table_number: number }[]) => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        const dynamicOptions = rows
+          .map((t) => t.table_number)
+          .sort((a, b) => a - b)
+          .map((n) => `Table ${n}`);
+        const options = [...dynamicOptions, 'Takeaway'];
+        setTableOptions(options);
+        setTableNumber((prev) => (options.includes(prev) ? prev : options[0]));
+      })
+      .catch(() => {
+        // Keep fallback options if unauthenticated or backend is offline
+      });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -47,7 +86,9 @@ export default function CartDrawer({
 
     onPlaceOrder(customerName.trim(), tableNumber);
     setCustomerName('');
-    setTableNumber('Table 1');
+    if (!isQrLocked) {
+      setTableNumber(tableOptions[0] || 'Table 1');
+    }
   };
 
   return (
@@ -177,20 +218,33 @@ export default function CartDrawer({
 
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-stone-700">
-                  <Hash className="h-3.5 w-3.5 text-amber-700" />
+                  {isQrLocked ? (
+                    <Lock className="h-3.5 w-3.5 text-emerald-700" />
+                  ) : (
+                    <Hash className="h-3.5 w-3.5 text-amber-700" />
+                  )}
                   Table No.
                 </label>
-                <select
-                  value={tableNumber}
-                  onChange={(e) => setTableNumber(e.target.value)}
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
-                >
-                  {TABLE_OPTIONS.map((table) => (
-                    <option key={table} value={table}>
-                      {table}
-                    </option>
-                  ))}
-                </select>
+                {isQrLocked ? (
+                  <div className="flex w-full items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
+                    <span>{tableNumber}</span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                      QR Verified
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={tableNumber}
+                    onChange={(e) => setTableNumber(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                  >
+                    {tableOptions.map((table) => (
+                      <option key={table} value={table}>
+                        {table}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 

@@ -1,17 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChefHat,
   Clock,
+  Copy,
+  Download,
   IndianRupee,
   Package,
   Pencil,
   Plus,
+  QrCode,
   Trash2,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import type { MenuCategory, MenuItem, Order, OrderStatus } from '../types/menu';
+import {
+  API_BASE,
+  apiCreateTable,
+  apiDeleteTable,
+  apiFetchTables,
+  apiUploadImage,
+} from '../lib/api';
 
 interface AdminPageProps {
   orders: Order[];
@@ -21,6 +31,13 @@ interface AdminPageProps {
   onAddMenuItem: (item: Omit<MenuItem, 'id'>) => void;
   onUpdateMenuItem: (item: MenuItem) => void;
   onDeleteMenuItem: (itemId: string) => void;
+}
+
+interface CafeTable {
+  id: number;
+  table_number: number;
+  qr_token: string;
+  qr_image_url?: string;
 }
 
 const STATUS_BADGE: Record<OrderStatus, string> = {
@@ -57,8 +74,15 @@ export default function AdminPage({
   onUpdateMenuItem,
   onDeleteMenuItem,
 }: AdminPageProps) {
-  const [activeTab, setActiveTab] = useState<'orders' | 'stock'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'stock' | 'tables'>('orders');
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
+
+  // Tables & QR State
+  const [tables, setTables] = useState<CafeTable[]>([]);
+  const [tableInput, setTableInput] = useState('');
+  const [tableMessage, setTableMessage] = useState('');
+  const [isLoadingTables, setIsLoadingTables] = useState(false);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   // Add / Edit Menu Item Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -68,6 +92,7 @@ export default function AdminPage({
   const [price, setPrice] = useState('');
   const [category, setCategory] = useState<Exclude<MenuCategory, 'All'>>('Hot Beverages');
   const [image, setImage] = useState('');
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isVeg, setIsVeg] = useState(true);
   const [isBestseller, setIsBestseller] = useState(false);
 
@@ -78,6 +103,70 @@ export default function AdminPage({
     statusFilter === 'All'
       ? orders
       : orders.filter((o) => o.status === statusFilter);
+
+  // Filter existing tables live as you type (for finding/re-downloading torn QR codes)
+  const filteredTables = tableInput.trim()
+    ? tables.filter((t) => String(t.table_number) === tableInput.trim())
+    : tables;
+
+  const existingTableMatch = tableInput.trim()
+    ? tables.find((t) => String(t.table_number) === tableInput.trim())
+    : undefined;
+
+  const loadTables = async () => {
+    setIsLoadingTables(true);
+    try {
+      const data = await apiFetchTables();
+      setTables(data);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoadingTables(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTables();
+  }, []);
+
+  const handleCreateTable = async () => {
+    const num = Number(tableInput);
+    if (!num || num <= 0) {
+      setTableMessage('Enter a valid table number.');
+      return;
+    }
+    if (tables.some((t) => t.table_number === num)) {
+      setTableMessage(`Table ${num} already exists! Showing its exact QR code below.`);
+      return;
+    }
+    try {
+      const created = await apiCreateTable(num);
+      setTables((prev) =>
+        [...prev, created].sort((a, b) => a.table_number - b.table_number)
+      );
+      setTableMessage(`Created Table ${num} with a new QR code.`);
+      setTableInput('');
+    } catch (err: any) {
+      setTableMessage(err.message || 'Failed to create table');
+    }
+  };
+
+  const handleDeleteTable = async (tableId: number) => {
+    if (!confirm('Delete this table and its QR code?')) return;
+    try {
+      await apiDeleteTable(tableId);
+      setTables((prev) => prev.filter((t) => t.id !== tableId));
+    } catch (err: any) {
+      alert(err.message || 'Failed to delete table');
+    }
+  };
+
+  const handleCopyLink = (qrToken: string) => {
+    const link = `${window.location.origin}/?qr=${qrToken}`;
+    navigator.clipboard.writeText(link);
+    setCopiedToken(qrToken);
+    setTimeout(() => setCopiedToken(null), 2000);
+  };
 
   const openAddModal = () => {
     setEditingItem(null);
@@ -147,7 +236,7 @@ export default function AdminPage({
             Manager &amp; Kitchen Panel
           </h1>
           <p className="mt-1 text-sm text-stone-500">
-            Verify incoming orders, send them to kitchen, and manage your menu.
+            Verify incoming orders, send them to kitchen, and manage your menu &amp; table QRs.
           </p>
         </div>
 
@@ -174,6 +263,17 @@ export default function AdminPage({
           >
             <Package className="h-4 w-4" />
             Menu &amp; Stock ({menuItems.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('tables')}
+            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+              activeTab === 'tables'
+                ? 'bg-stone-900 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            <QrCode className="h-4 w-4" />
+            Tables &amp; QR ({tables.length})
           </button>
         </div>
       </div>
@@ -407,6 +507,146 @@ export default function AdminPage({
         </section>
       )}
 
+      {/* TAB 3: TABLES & QR CODES */}
+      {activeTab === 'tables' && (
+        <section className="mt-8">
+          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-bold text-stone-900">
+                Table QR Codes
+              </h2>
+              <p className="text-xs text-stone-500">
+                Search an existing table number to re-download its exact QR code, or click Add Table to create a new one.
+              </p>
+            </div>
+
+            <div className="flex flex-col items-end gap-1.5">
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  value={tableInput}
+                  onChange={(e) => {
+                    setTableInput(e.target.value);
+                    setTableMessage('');
+                  }}
+                  placeholder="Search / Table #"
+                  className="w-36 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-900 outline-none focus:border-amber-700"
+                />
+                {tableInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTableInput('');
+                      setTableMessage('');
+                    }}
+                    className="rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCreateTable}
+                  disabled={Boolean(existingTableMatch)}
+                  className="flex items-center gap-1.5 rounded-xl bg-amber-700 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-amber-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Table
+                </button>
+              </div>
+              {tableMessage && (
+                <p className="text-[11px] font-semibold text-amber-800">
+                  {tableMessage}
+                </p>
+              )}
+              {existingTableMatch && !tableMessage && (
+                <p className="text-[11px] font-semibold text-emerald-700">
+                  Table {existingTableMatch.table_number} exists — exact QR shown below (ready to re-download).
+                </p>
+              )}
+            </div>
+          </div>
+
+          {isLoadingTables ? (
+            <div className="rounded-3xl border border-dashed border-stone-300 bg-white py-14 text-center text-sm text-stone-500">
+              Loading tables...
+            </div>
+          ) : filteredTables.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-stone-300 bg-white py-14 text-center">
+              <QrCode className="mx-auto h-8 w-8 text-stone-400" />
+              <p className="mt-2 text-sm font-semibold text-stone-700">
+                {tableInput.trim()
+                  ? `Table ${tableInput.trim()} does not exist yet`
+                  : 'No tables yet'}
+              </p>
+              <p className="mt-1 text-xs text-stone-500">
+                {tableInput.trim()
+                  ? 'Click "Add Table" above to create it and generate its QR code.'
+                  : 'Add a table number above to generate its unique QR code.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredTables.map((table) => {
+                const qrPngUrl = `${API_BASE}/tables/${table.qr_token}/qr`;
+                return (
+                  <div
+                    key={table.id}
+                    className="flex flex-col items-center rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span className="text-base font-extrabold text-stone-900">
+                        Table {table.table_number}
+                      </span>
+                      <button
+                        onClick={() => handleDeleteTable(table.id)}
+                        title="Delete table"
+                        className="rounded-lg border border-stone-200 p-1.5 text-stone-400 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="my-4 rounded-2xl border border-stone-100 bg-stone-50 p-3">
+                      <img
+                        src={qrPngUrl}
+                        alt={`QR Code for Table ${table.table_number}`}
+                        className="h-40 w-40 object-contain"
+                      />
+                    </div>
+
+                    <p className="mb-3 w-full truncate text-center font-mono text-[10px] text-stone-400">
+                      {table.qr_token}
+                    </p>
+
+                    <div className="flex w-full gap-2">
+                      <button
+                        onClick={() => handleCopyLink(table.qr_token)}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-200 py-2 text-xs font-bold text-stone-700 transition hover:bg-stone-100 cursor-pointer"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {copiedToken === table.qr_token ? 'Copied!' : 'Copy Link'}
+                      </button>
+                      <a
+                        href={qrPngUrl}
+                        download={`table-${table.table_number}-qr.png`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-stone-900 py-2 text-xs font-bold text-white transition hover:bg-stone-800"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download QR
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* ADD / EDIT MENU ITEM MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -494,7 +734,36 @@ export default function AdminPage({
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Image URL (optional)
+                  Upload Image from Device
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setIsUploadingImage(true);
+                    try {
+                      const uploadedUrl = await apiUploadImage(file);
+                      setImage(uploadedUrl);
+                    } catch (err: any) {
+                      alert(err.message || 'Image upload failed');
+                    } finally {
+                      setIsUploadingImage(false);
+                    }
+                  }}
+                  className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs text-stone-700 file:mr-3 file:rounded-lg file:border-0 file:bg-amber-700 file:px-3 file:py-1 file:text-xs file:font-bold file:text-white hover:file:bg-amber-800 cursor-pointer"
+                />
+                {isUploadingImage && (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                    Uploading image...
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-stone-700">
+                  Image URL (auto-filled on upload, or paste a link)
                 </label>
                 <input
                   type="url"
@@ -537,7 +806,8 @@ export default function AdminPage({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 rounded-xl bg-stone-900 py-2.5 text-xs font-bold text-white hover:bg-stone-800 cursor-pointer"
+                  disabled={isUploadingImage}
+                  className="flex-1 rounded-xl bg-stone-900 py-2.5 text-xs font-bold text-white hover:bg-stone-800 disabled:opacity-50 cursor-pointer"
                 >
                   {editingItem ? 'Save Changes' : 'Add to Menu'}
                 </button>
