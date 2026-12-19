@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2,
+  BarChart3,
   ChefHat,
   Clock,
   Copy,
@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   QrCode,
+  Search,
   Trash2,
   UtensilsCrossed,
   X,
@@ -22,6 +23,7 @@ import {
   apiFetchTables,
   apiUploadImage,
 } from '../lib/api';
+import SalesAnalysis from '../components/SalesAnalysis';
 
 interface AdminPageProps {
   orders: Order[];
@@ -40,18 +42,51 @@ interface CafeTable {
   qr_image_url?: string;
 }
 
-const STATUS_BADGE: Record<OrderStatus, string> = {
-  Pending: 'bg-amber-100 text-amber-800 border-amber-200',
-  Preparing: 'bg-blue-100 text-blue-800 border-blue-200',
-  Ready: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-  Served: 'bg-stone-100 text-stone-600 border-stone-200',
-};
-
-const NEXT_STATUS: Partial<Record<OrderStatus, { label: string; next: OrderStatus }>> = {
-  Pending: { label: 'Send to Kitchen', next: 'Preparing' },
-  Preparing: { label: 'Mark Ready', next: 'Ready' },
-  Ready: { label: 'Mark Served', next: 'Served' },
-};
+const BOARD_COLUMNS: {
+  status: 'Pending' | 'Preparing' | 'Ready';
+  title: string;
+  subtitle: string;
+  headerBg: string;
+  badgeBg: string;
+  accentBorder: string;
+  actionLabel: string;
+  nextStatus: OrderStatus;
+  btnClass: string;
+}[] = [
+  {
+    status: 'Pending',
+    title: 'Pending',
+    subtitle: 'Waiting for kitchen',
+    headerBg: 'bg-amber-50 border-amber-200',
+    badgeBg: 'bg-amber-600 text-white',
+    accentBorder: 'border-l-4 border-l-amber-500',
+    actionLabel: 'Send to Kitchen',
+    nextStatus: 'Preparing',
+    btnClass: 'bg-amber-600 hover:bg-amber-700 text-white',
+  },
+  {
+    status: 'Preparing',
+    title: 'Preparing',
+    subtitle: 'Currently cooking',
+    headerBg: 'bg-blue-50 border-blue-200',
+    badgeBg: 'bg-blue-600 text-white',
+    accentBorder: 'border-l-4 border-l-blue-500',
+    actionLabel: 'Mark Ready',
+    nextStatus: 'Ready',
+    btnClass: 'bg-blue-600 hover:bg-blue-700 text-white',
+  },
+  {
+    status: 'Ready',
+    title: 'Ready',
+    subtitle: 'Ready to serve',
+    headerBg: 'bg-emerald-50 border-emerald-200',
+    badgeBg: 'bg-emerald-600 text-white',
+    accentBorder: 'border-l-4 border-l-emerald-500',
+    actionLabel: 'Mark Served',
+    nextStatus: 'Served',
+    btnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+  },
+];
 
 const ITEM_CATEGORIES: Exclude<MenuCategory, 'All'>[] = [
   'Hot Beverages',
@@ -74,8 +109,8 @@ export default function AdminPage({
   onUpdateMenuItem,
   onDeleteMenuItem,
 }: AdminPageProps) {
-  const [activeTab, setActiveTab] = useState<'orders' | 'stock' | 'tables'>('orders');
-  const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
+  const [activeTab, setActiveTab] = useState<'orders' | 'stock' | 'tables' | 'sales'>('orders');
+  const [orderSearch, setOrderSearch] = useState('');
 
   // Tables & QR State
   const [tables, setTables] = useState<CafeTable[]>([]);
@@ -99,12 +134,21 @@ export default function AdminPage({
   const activeOrdersCount = orders.filter((o) => o.status !== 'Served').length;
   const totalRevenue = orders.reduce((sum, o) => sum + o.total, 0);
 
-  const filteredOrders =
-    statusFilter === 'All'
-      ? orders
-      : orders.filter((o) => o.status === statusFilter);
+  const filteredActiveOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (o.status === 'Served') return false;
+      if (!q) return true;
+      const itemsMatch = o.items.some((i) => i.name.toLowerCase().includes(q));
+      return (
+        o.tokenNumber.toLowerCase().includes(q) ||
+        o.tableNumber.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        itemsMatch
+      );
+    });
+  }, [orders, orderSearch]);
 
-  // Filter existing tables live as you type (for finding/re-downloading torn QR codes)
   const filteredTables = tableInput.trim()
     ? tables.filter((t) => String(t.table_number) === tableInput.trim())
     : tables;
@@ -227,24 +271,24 @@ export default function AdminPage({
   };
 
   return (
-    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+    <main className="mx-auto w-full max-w-[1440px] px-4 py-8 sm:px-6 lg:px-10">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-stone-900 flex items-center gap-2">
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-stone-900">
             <ChefHat className="h-6 w-6 text-amber-700" />
             Manager &amp; Kitchen Panel
           </h1>
           <p className="mt-1 text-sm text-stone-500">
-            Verify incoming orders, send them to kitchen, and manage your menu &amp; table QRs.
+            Verify today&apos;s live orders, manage menu &amp; table QRs, and export sales reports.
           </p>
         </div>
 
         {/* Tab Switcher */}
-        <div className="inline-flex rounded-xl border border-stone-200 bg-white p-1 shadow-xs">
+        <div className="inline-flex flex-wrap rounded-xl border border-stone-200 bg-white p-1 shadow-xs">
           <button
             onClick={() => setActiveTab('orders')}
-            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition cursor-pointer ${
               activeTab === 'orders'
                 ? 'bg-stone-900 text-white'
                 : 'text-stone-600 hover:text-stone-900'
@@ -255,7 +299,7 @@ export default function AdminPage({
           </button>
           <button
             onClick={() => setActiveTab('stock')}
-            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition cursor-pointer ${
               activeTab === 'stock'
                 ? 'bg-stone-900 text-white'
                 : 'text-stone-600 hover:text-stone-900'
@@ -266,7 +310,7 @@ export default function AdminPage({
           </button>
           <button
             onClick={() => setActiveTab('tables')}
-            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition cursor-pointer ${
               activeTab === 'tables'
                 ? 'bg-stone-900 text-white'
                 : 'text-stone-600 hover:text-stone-900'
@@ -275,6 +319,17 @@ export default function AdminPage({
             <QrCode className="h-4 w-4" />
             Tables &amp; QR ({tables.length})
           </button>
+          <button
+            onClick={() => setActiveTab('sales')}
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition cursor-pointer ${
+              activeTab === 'sales'
+                ? 'bg-stone-900 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4" />
+            Sales Analysis
+          </button>
         </div>
       </div>
 
@@ -282,7 +337,7 @@ export default function AdminPage({
       <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-            Total Orders
+            Today&apos;s Orders
           </p>
           <p className="mt-2 text-3xl font-extrabold text-stone-900">
             {orders.length}
@@ -309,118 +364,147 @@ export default function AdminPage({
         </div>
       </div>
 
-      {/* TAB 1: LIVE ORDERS */}
+      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD (Pending | Preparing | Ready) */}
       {activeTab === 'orders' && (
-        <section className="mt-8">
-          <div className="flex flex-wrap gap-2">
-            {(['All', 'Pending', 'Preparing', 'Ready', 'Served'] as const).map(
-              (status) => (
-                <button
-                  key={status}
-                  onClick={() => setStatusFilter(status)}
-                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    statusFilter === status
-                      ? 'bg-amber-700 text-white'
-                      : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
-                  }`}
-                >
-                  {status}
-                </button>
-              )
-            )}
+        <section className="mt-8 space-y-5">
+          {/* Search Bar */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-stone-900">
+                Active Kitchen Board
+              </h2>
+              <p className="text-xs text-stone-500">
+                Orders move left → right. Served orders are archived in Sales Analysis.
+              </p>
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+              <input
+                type="text"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="Search table, token, item..."
+                className="w-full rounded-xl border border-stone-200 bg-stone-50 py-1.5 pl-8 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700 focus:bg-white sm:w-60"
+              />
+            </div>
           </div>
 
-          {filteredOrders.length === 0 ? (
-            <div className="mt-6 rounded-3xl border border-dashed border-stone-300 bg-white py-14 text-center">
-              <p className="text-sm font-semibold text-stone-700">
-                No orders found
-              </p>
-              <p className="mt-1 text-xs text-stone-500">
-                Orders placed from the customer menu will appear here instantly.
-              </p>
-            </div>
-          ) : (
-            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {filteredOrders.map((order) => {
-                const nextAction = NEXT_STATUS[order.status];
+          {/* 3-Column Kanban Layout */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+            {BOARD_COLUMNS.map((col) => {
+              const colOrders = filteredActiveOrders.filter(
+                (o) => o.status === col.status
+              );
 
-                return (
+              return (
+                <div
+                  key={col.status}
+                  className="flex flex-col rounded-2xl border border-stone-200 bg-stone-50/70 p-3"
+                >
+                  {/* Column Header */}
                   <div
-                    key={order.id}
-                    className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
+                    className={`mb-3 flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${col.headerBg}`}
                   >
                     <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <span className="text-lg font-extrabold text-stone-900">
-                            {order.tokenNumber}
-                          </span>
-                          <p className="text-sm font-semibold text-stone-700">
-                            {order.customerName} •{' '}
-                            <span className="text-amber-700">
-                              {order.tableNumber}
-                            </span>
-                          </p>
-                        </div>
-                        <span
-                          className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${STATUS_BADGE[order.status]}`}
-                        >
-                          {order.status}
-                        </span>
-                      </div>
-
-                      <p className="mt-1 flex items-center gap-1 text-xs text-stone-400">
-                        <Clock className="h-3.5 w-3.5" />
-                        {order.createdAt}
+                      <h3 className="text-sm font-extrabold text-stone-900">
+                        {col.title}
+                      </h3>
+                      <p className="text-[11px] text-stone-500">
+                        {col.subtitle}
                       </p>
-
-                      <ul className="mt-4 space-y-1.5 border-t border-stone-100 pt-3 text-sm">
-                        {order.items.map((item) => (
-                          <li
-                            key={item.id}
-                            className="flex justify-between text-stone-700"
-                          >
-                            <span>
-                              <span className="font-bold text-stone-900">
-                                {item.quantity}x
-                              </span>{' '}
-                              {item.name}
-                            </span>
-                            <span className="text-stone-500">
-                              ₹{item.price * item.quantity}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
                     </div>
-
-                    <div className="mt-5 border-t border-stone-100 pt-3">
-                      <div className="mb-3 flex items-center justify-between text-sm font-bold text-stone-900">
-                        <span>Total (incl. GST)</span>
-                        <span>₹{order.total}</span>
-                      </div>
-
-                      {nextAction ? (
-                        <button
-                          onClick={() =>
-                            onUpdateOrderStatus(order.id, nextAction.next)
-                          }
-                          className="w-full rounded-xl bg-amber-700 py-2.5 text-xs font-bold text-white transition hover:bg-amber-800 cursor-pointer"
-                        >
-                          {nextAction.label}
-                        </button>
-                      ) : (
-                        <div className="flex items-center justify-center gap-1.5 rounded-xl bg-stone-100 py-2.5 text-xs font-semibold text-stone-500">
-                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                          Order Completed
-                        </div>
-                      )}
-                    </div>
+                    <span
+                      className={`flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-xs font-extrabold ${col.badgeBg}`}
+                    >
+                      {colOrders.length}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          )}
+
+                  {/* Column Cards */}
+                  <div className="flex max-h-[620px] flex-col gap-3 overflow-y-auto pr-0.5">
+                    {colOrders.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 py-10 text-center text-xs text-stone-400">
+                        No {col.title.toLowerCase()} orders
+                      </div>
+                    ) : (
+                      colOrders.map((order) => {
+                        const totalItems = order.items.reduce(
+                          (s, i) => s + i.quantity,
+                          0
+                        );
+                        return (
+                          <div
+                            key={order.id}
+                            className={`rounded-xl border border-stone-200 bg-white p-4 shadow-xs ${col.accentBorder}`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded-lg bg-stone-900 px-2 py-0.5 text-xs font-extrabold text-white">
+                                  {order.tableNumber}
+                                </span>
+                                <span className="font-mono text-[11px] font-bold text-stone-500">
+                                  {order.tokenNumber}
+                                </span>
+                              </div>
+                              <span className="flex items-center gap-1 text-[11px] text-stone-400">
+                                <Clock className="h-3 w-3" />
+                                {order.createdAt}
+                              </span>
+                            </div>
+
+                            <div className="mt-1.5 flex items-center justify-between">
+                              <p className="text-xs font-bold text-stone-800">
+                                {order.customerName}
+                              </p>
+                              <span className="text-[11px] font-semibold text-stone-500">
+                                {totalItems} {totalItems === 1 ? 'item' : 'items'}
+                              </span>
+                            </div>
+
+                            <ul className="mt-3 space-y-1.5 border-t border-stone-100 pt-2.5 text-xs">
+                              {order.items.map((item) => (
+                                <li
+                                  key={item.id}
+                                  className="flex items-center justify-between gap-2 text-stone-800"
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-amber-100 text-[10px] font-extrabold text-amber-900">
+                                      {item.quantity}×
+                                    </span>
+                                    <span className="truncate font-semibold">
+                                      {item.name}
+                                    </span>
+                                  </span>
+                                  <span className="shrink-0 text-[11px] text-stone-500">
+                                    ₹{item.price * item.quantity}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+
+                            <div className="mt-3 flex items-center justify-between border-t border-stone-100 pt-2.5">
+                              <span className="text-sm font-extrabold text-emerald-700">
+                                ₹{order.total}
+                              </span>
+                              <button
+                                onClick={() =>
+                                  onUpdateOrderStatus(order.id, col.nextStatus)
+                                }
+                                className={`rounded-lg px-3 py-1.5 text-xs font-bold shadow-xs transition cursor-pointer ${col.btnClass}`}
+                              >
+                                {col.actionLabel}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
@@ -447,7 +531,7 @@ export default function AdminPage({
                   key={item.id}
                   className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex min-w-0 items-center gap-3">
                     <img
                       src={item.image}
                       alt={item.name}
@@ -471,8 +555,7 @@ export default function AdminPage({
                     </div>
                   </div>
 
-                  {/* Stock Toggle, Edit & Delete */}
-                  <div className="flex items-center justify-end gap-2 shrink-0">
+                  <div className="flex shrink-0 items-center justify-end gap-2">
                     <button
                       onClick={() => onToggleStock(item.id)}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -646,6 +729,9 @@ export default function AdminPage({
           )}
         </section>
       )}
+
+      {/* TAB 4: SALES ANALYSIS & EXCEL EXPORT */}
+      {activeTab === 'sales' && <SalesAnalysis />}
 
       {/* ADD / EDIT MENU ITEM MODAL */}
       {isModalOpen && (

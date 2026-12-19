@@ -1,75 +1,38 @@
-# React + TypeScript + Vite
+# CafePilot — Smart Cafe Ordering & Management System
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+CafePilot is a full-stack QR-based table ordering, live kitchen tracking, and cafe management web application built with **React + TypeScript + Tailwind CSS** on the frontend and **FastAPI + SQLAlchemy + SQLite** on the backend.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **QR Code Table Ordering**
+  - Each table has a unique UUID QR token generated from the manager dashboard.
+  - Scanning or opening a table link (`/?qr=<token>`) validates the table against the backend, auto-fills the table number, and locks it as **QR Verified**.
+  - Downloadable QR PNG codes and one-click link copying for every table.
+- **Real-Time Order & Menu Sync**
+  - Automatic 3-second polling keeps **Live Orders**, **Track Your Order**, stock status, prices, and menu images synced across tabs without manual page refreshes.
+- **Customer Order Privacy**
+  - Customers only see orders placed from their own device (`localStorage`-tracked order IDs) or an exact token lookup (e.g., `#CP-104`).
+- **Manager & Kitchen Panel (`/#admin`)**
+  - Protected by JWT manager authentication (`/auth/login`).
+  - Manage incoming orders (`Pending` → `Preparing` → `Ready` → `Served`).
+  - Full menu CRUD (Add, Edit, Delete, In Stock / Out of Stock toggle).
+  - Direct image upload from device (`multipart/form-data` stored in backend `uploads/` and served statically).
+  - Revenue, active orders, and analytics support.
 
-## React Compiler
+## Tech Stack
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Frontend:** React, Vite, TypeScript, Tailwind CSS, `lucide-react`
+- **Backend:** FastAPI, SQLAlchemy, SQLite, Pydantic, `python-jose` / JWT, `qrcode`
+- **Repository Branches:**
+  - `frontend` — React/Vite client (`cafepilot-frontend`)
+  - `backend` — FastAPI server (`cafepilot-backend`)
 
-## Expanding the ESLint configuration
+## Local Development Setup
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
-
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
+### 1. Backend (`backend` branch)
+```bash
+cd cafepilot-backend
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload

@@ -22,6 +22,67 @@ const STATUS_TO_BACKEND: Record<OrderStatus, string> = {
   Served: 'completed',
 };
 
+export type AnalyticsMode = 'day' | 'month' | 'fy' | 'range';
+
+export interface AnalyticsParams {
+  mode: AnalyticsMode;
+  date?: string;
+  year?: number;
+  month?: number;
+  start_date?: string;
+  end_date?: string;
+  fy_start_month?: number;
+}
+
+export interface AnalyticsResponse {
+  period_label: string;
+  start_date: string;
+  end_date: string;
+  today_date: string;
+  today_revenue: number;
+  today_orders: number;
+  today_active_orders: number;
+  total_revenue: number;
+  total_orders: number;
+  average_order_value: number;
+  daily_trend: { date: string; revenue: number; orders: number }[];
+  best_selling_items: {
+    name: string;
+    category: string;
+    quantity_sold: number;
+    revenue: number;
+  }[];
+  category_revenue: {
+    category: string;
+    quantity_sold: number;
+    revenue: number;
+  }[];
+  orders: {
+    order_id: number;
+    date: string;
+    time: string;
+    table_number: number;
+    customer_name: string;
+    status: string;
+    total_amount: number;
+    items_summary: string;
+  }[];
+}
+
+function buildAnalyticsQuery(params: AnalyticsParams): string {
+  const qs = new URLSearchParams();
+  qs.set('mode', params.mode);
+  if (params.date) qs.set('date', params.date);
+  if (params.year !== undefined) qs.set('year', String(params.year));
+  if (params.month !== undefined) qs.set('month', String(params.month));
+  if (params.start_date) qs.set('start_date', params.start_date);
+  if (params.end_date) qs.set('end_date', params.end_date);
+  if (params.fy_start_month !== undefined) {
+    qs.set('fy_start_month', String(params.fy_start_month));
+  }
+  return qs.toString();
+}
+
 function getToken(): string | null {
   return localStorage.getItem('cafepilot_token');
 }
@@ -183,8 +244,10 @@ export async function apiPlaceOrder(
   return res.json();
 }
 
-export async function apiFetchOrders(): Promise<Order[]> {
-  const res = await fetch(`${API_BASE}/orders`, {
+export async function apiFetchOrders(
+  scope: 'today' | 'all' = 'today'
+): Promise<Order[]> {
+  const res = await fetch(`${API_BASE}/orders?scope=${scope}`, {
     headers: authHeaders(),
   });
   if (!res.ok) throw new Error('Failed to fetch orders');
@@ -211,7 +274,7 @@ export async function apiFetchOrders(): Promise<Order[]> {
       })),
       subtotal,
       gst,
-      total: subtotal + gst,
+      total: subtotal,
       status: STATUS_TO_FRONTEND[row.status] ?? 'Pending',
       createdAt: new Date(row.created_at).toLocaleTimeString([], {
         hour: '2-digit',
@@ -231,13 +294,39 @@ export async function apiUpdateOrderStatus(orderId: string, status: OrderStatus)
   return res.json();
 }
 
-// ---------- ANALYTICS ----------
-export async function apiFetchAnalytics() {
-  const res = await fetch(`${API_BASE}/analytics`, {
+// ---------- ANALYTICS & EXCEL EXPORT ----------
+export async function apiFetchAnalytics(
+  params: AnalyticsParams = { mode: 'fy', fy_start_month: 4 }
+): Promise<AnalyticsResponse> {
+  const qs = buildAnalyticsQuery(params);
+  const res = await fetch(`${API_BASE}/analytics?${qs}`, {
     headers: authHeaders(),
   });
   if (!res.ok) throw new Error('Failed to fetch analytics');
   return res.json();
+}
+
+export async function apiDownloadSalesExcel(params: AnalyticsParams) {
+  const qs = buildAnalyticsQuery(params);
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/analytics/export?${qs}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('Failed to export Excel report');
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : 'CafePilot_Sales_Report.xlsx';
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 // ---------- TABLES & QR ----------
