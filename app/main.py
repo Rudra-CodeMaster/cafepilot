@@ -213,11 +213,15 @@ def delete_table(
 
 
 @app.get("/tables/{qr_token}/qr")
-def generate_qr_code(qr_token: str, db: Session = Depends(get_db)):
+def generate_qr_code(qr_token: str, request: Request, db: Session = Depends(get_db)):
     table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
     if not table:
         raise HTTPException(status_code=404, detail="Table not found")
-    qr = qrcode.make(qr_token)
+
+    base_url = get_public_base_url(request)
+    table_url = f"{base_url}/?qr={qr_token}"
+
+    qr = qrcode.make(table_url)
     buf = io.BytesIO()
     qr.save(buf, format="PNG")
     buf.seek(0)
