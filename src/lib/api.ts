@@ -18,7 +18,7 @@ const STATUS_TO_FRONTEND: Record<string, OrderStatus> = {
 const STATUS_TO_BACKEND: Record<OrderStatus, string> = {
   Pending: 'pending',
   Preparing: 'preparing',
-  Ready: 'preparing',
+  Ready: 'ready',
   Served: 'completed',
 };
 
