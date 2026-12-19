@@ -1,7 +1,7 @@
 import type { CartItem, MenuItem, Order, OrderStatus } from '../types/menu';
 import { MENU_ITEMS as localMenuData } from '../data/menuData';
 
-export const API_BASE = 'http://127.0.0.1:8000';
+export const API_BASE = '';
 export const DEFAULT_CAFE_ID = 1;
 
 const DEFAULT_IMAGE =
