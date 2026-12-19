@@ -4,7 +4,7 @@ import uuid
 import qrcode
 from fastapi import FastAPI, Depends, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -31,11 +31,6 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 
-@app.get("/")
-def root():
-    return {"message": "CafePilot Backend is running"}
-
-
 # =======================
 # IMAGE UPLOAD (Manager Protected)
 # =======================
@@ -54,7 +49,7 @@ async def upload_image(
     with open(filepath, "wb") as f:
         f.write(contents)
 
-    return {"image_url": f"http://127.0.0.1:8000/uploads/{filename}"}
+    return {"image_url": f"/uploads/{filename}"}
 
 
 # =======================
@@ -395,3 +390,20 @@ def get_analytics(
         "best_selling_items": [{"name": name, "quantity_sold": qty} for name, qty in best_sellers],
         "category_revenue": [{"category": cat, "revenue": rev} for cat, rev in category_sales],
     }
+
+
+# =======================
+# SERVE REACT FRONTEND (Single URL)
+# =======================
+STATIC_DIR = "static"
+if os.path.isdir(STATIC_DIR):
+    assets_dir = os.path.join(STATIC_DIR, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        file_path = os.path.join(STATIC_DIR, full_path)
+        if full_path and os.path.isfile(file_path):
+            return FileResponse(file_path)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
