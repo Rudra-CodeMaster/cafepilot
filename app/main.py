@@ -52,7 +52,7 @@ IST = ZoneInfo("Asia/Kolkata")
 SERVICE_ALERTS: list[dict] = []
 ALERT_COUNTER = 0
 
-app = FastAPI(title="CafePilot API", version="1.3.1")
+app = FastAPI(title="CafePilot API", version="1.3.2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -1300,6 +1300,62 @@ def export_custom_list_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# =======================
+# PROTECTED SALES & CUSTOMER RESET (Visible in /docs only)
+# =======================
+@app.post("/admin/reset-sales", tags=["Admin Maintenance"])
+def reset_sales_and_customers(
+    password: str = Query(..., description="Your Manager login password"),
+    confirm: str = Query(..., description="Type RESET to confirm"),
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    """
+    Erases ONLY orders, order_items, and active service alerts for your cafe.
+    Menu items, tables, QR codes, and manager accounts are NOT touched.
+    """
+    if confirm.strip() != "RESET":
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation failed. Type RESET (all caps) in the confirm field.",
+        )
+
+    if not auth.verify_password(password, manager.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid manager password. Reset aborted.",
+        )
+
+    order_ids = [
+        row[0]
+        for row in db.query(models.Order.id)
+        .filter(models.Order.cafe_id == manager.cafe_id)
+        .all()
+    ]
+
+    deleted_orders = len(order_ids)
+
+    if order_ids:
+        db.query(models.OrderItem).filter(
+            models.OrderItem.order_id.in_(order_ids)
+        ).delete(synchronize_session=False)
+
+        db.query(models.Order).filter(
+            models.Order.cafe_id == manager.cafe_id
+        ).delete(synchronize_session=False)
+
+        db.commit()
+
+    global SERVICE_ALERTS
+    SERVICE_ALERTS = []
+
+    return {
+        "message": "Sales revenue and customer order history reset to zero.",
+        "deleted_orders": deleted_orders,
+        "preserved": ["menu_items", "tables", "qr_codes", "manager_account"],
+    }
 
 
 # =======================
