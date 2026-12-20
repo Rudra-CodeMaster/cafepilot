@@ -30,11 +30,12 @@ def ensure_new_columns():
         for stmt in [
             "ALTER TABLE orders ADD COLUMN tracking_token VARCHAR(10)",
             "ALTER TABLE orders ADD COLUMN cooking_note VARCHAR(300)",
+            "ALTER TABLE orders ADD COLUMN is_billed BOOLEAN DEFAULT 0",
         ]:
             try:
                 conn.execute(text(stmt))
             except Exception:
-                pass  # Column already exists
+                pass
 
 
 ensure_new_columns()
@@ -48,7 +49,7 @@ IST = ZoneInfo("Asia/Kolkata")
 SERVICE_ALERTS: list[dict] = []
 ALERT_COUNTER = 0
 
-app = FastAPI(title="CafePilot API", version="1.2.0")
+app = FastAPI(title="CafePilot API", version="1.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -110,9 +111,19 @@ def fetch_order_extras(order_ids: list[int]) -> dict[int, dict]:
     placeholders = ",".join(str(int(i)) for i in order_ids)
     with engine.connect() as conn:
         rows = conn.execute(
-            text(f"SELECT id, tracking_token, cooking_note FROM orders WHERE id IN ({placeholders})")
+            text(
+                f"SELECT id, tracking_token, cooking_note, is_billed "
+                f"FROM orders WHERE id IN ({placeholders})"
+            )
         ).fetchall()
-    return {r[0]: {"tracking_token": r[1] or "", "cooking_note": r[2] or ""} for r in rows}
+    return {
+        r[0]: {
+            "tracking_token": r[1] or "",
+            "cooking_note": r[2] or "",
+            "is_billed": bool(r[3]),
+        }
+        for r in rows
+    }
 
 
 def resolve_period(
@@ -202,25 +213,43 @@ def compute_analytics_payload(
     avg_order_value = round(total_revenue / total_orders, 2) if total_orders > 0 else 0.0
 
     daily_map: dict[str, dict] = {}
+    item_map: dict[str, dict] = {}
+    cat_map: dict[str, dict] = {}
+    cust_map: dict[str, dict] = {}
+    order_rows = []
+
     for o in period_orders:
-        day_str = to_ist(o.created_at).date().isoformat()
+        dt_ist = to_ist(o.created_at)
+        day_str = dt_ist.date().isoformat()
         if day_str not in daily_map:
             daily_map[day_str] = {"date": day_str, "revenue": 0.0, "orders": 0}
         daily_map[day_str]["revenue"] = round(daily_map[day_str]["revenue"] + o.total_amount, 2)
         daily_map[day_str]["orders"] += 1
-    daily_trend = [daily_map[k] for k in sorted(daily_map.keys())]
 
-    item_map: dict[str, dict] = {}
-    cat_map: dict[str, dict] = {}
-    order_rows = []
-    for o in period_orders:
-        dt_ist = to_ist(o.created_at)
+        cust_name = (o.customer_name or "Guest").strip() or "Guest"
+        cust_key = cust_name.lower()
+        if cust_key not in cust_map:
+            cust_map[cust_key] = {
+                "customer_name": cust_name,
+                "visits": 0,
+                "items_count": 0,
+                "total_spent": 0.0,
+                "last_order_date": day_str,
+                "tables_used": set(),
+            }
+        cust_map[cust_key]["visits"] += 1
+        cust_map[cust_key]["total_spent"] = round(cust_map[cust_key]["total_spent"] + o.total_amount, 2)
+        cust_map[cust_key]["tables_used"].add(f"Table {o.table.table_number}")
+        if day_str > cust_map[cust_key]["last_order_date"]:
+            cust_map[cust_key]["last_order_date"] = day_str
+
         items_summary = []
         for oi in o.items:
             name = oi.menu_item.name
             cat = oi.menu_item.category or "Other"
             line_rev = oi.quantity * oi.unit_price
             items_summary.append(f"{name} x{oi.quantity}")
+            cust_map[cust_key]["items_count"] += oi.quantity
 
             if name not in item_map:
                 item_map[name] = {"name": name, "category": cat, "quantity_sold": 0, "revenue": 0.0}
@@ -234,17 +263,32 @@ def compute_analytics_payload(
 
         order_rows.append({
             "order_id": o.id,
-            "date": dt_ist.strftime("%Y-%m-%d"),
+            "date": day_str,
             "time": dt_ist.strftime("%I:%M %p"),
             "table_number": o.table.table_number,
-            "customer_name": o.customer_name or "Guest",
+            "customer_name": cust_name,
             "status": o.status,
             "total_amount": round(o.total_amount, 2),
             "items_summary": ", ".join(items_summary),
         })
 
+    daily_trend = [daily_map[k] for k in sorted(daily_map.keys())]
     best_selling_items = sorted(item_map.values(), key=lambda x: (-x["quantity_sold"], -x["revenue"]))
     category_revenue = sorted(cat_map.values(), key=lambda x: -x["revenue"])
+    customer_summary = sorted(
+        [
+            {
+                "customer_name": c["customer_name"],
+                "visits": c["visits"],
+                "items_count": c["items_count"],
+                "total_spent": c["total_spent"],
+                "last_order_date": c["last_order_date"],
+                "tables_used": ", ".join(sorted(c["tables_used"])),
+            }
+            for c in cust_map.values()
+        ],
+        key=lambda x: (-x["total_spent"], -x["visits"]),
+    )
 
     return {
         "period_label": period_label,
@@ -260,6 +304,7 @@ def compute_analytics_payload(
         "daily_trend": daily_trend,
         "best_selling_items": best_selling_items,
         "category_revenue": category_revenue,
+        "customer_summary": customer_summary,
         "orders": order_rows,
     }
 
@@ -357,8 +402,7 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     ws.row_dimensions[7].height = 24
 
     ws.row_dimensions[8].height = 12
-    headers_sum = ["Date", "Orders", "Revenue (₹)"]
-    for idx, h in enumerate(headers_sum, start=1):
+    for idx, h in enumerate(["Date", "Orders", "Revenue (₹)"], start=1):
         cell = ws.cell(row=9, column=idx, value=h)
         cell.font = font_hdr
         cell.fill = fill_hdr
@@ -462,8 +506,7 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
         ws_ord.column_dimensions[get_column_letter(col_i)].width = w
 
     ws_item = wb.create_sheet("Item Breakdown")
-    item_headers = ["Item Name", "Category", "Qty Sold", "Revenue (₹)"]
-    ws_item.append(item_headers)
+    ws_item.append(["Item Name", "Category", "Qty Sold", "Revenue (₹)"])
     ws_item.row_dimensions[1].height = 26
     for col_i in range(1, 5):
         c = ws_item.cell(row=1, column=col_i)
@@ -505,8 +548,7 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
         ws_item.column_dimensions[get_column_letter(col_i)].width = w
 
     ws_cat = wb.create_sheet("Category Sales")
-    cat_headers = ["Category", "Qty Sold", "Revenue (₹)"]
-    ws_cat.append(cat_headers)
+    ws_cat.append(["Category", "Qty Sold", "Revenue (₹)"])
     ws_cat.row_dimensions[1].height = 26
     for col_i in range(1, 4):
         c = ws_cat.cell(row=1, column=col_i)
@@ -546,6 +588,168 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     for col_i, w in enumerate([26, 14, 18], start=1):
         ws_cat.column_dimensions[get_column_letter(col_i)].width = w
 
+    ws_cust = wb.create_sheet("Customer Details")
+    ws_cust.append(["Customer Name", "Orders / Visits", "Items Bought", "Total Spent (₹)", "Last Order Date", "Tables Used"])
+    ws_cust.row_dimensions[1].height = 26
+    for col_i in range(1, 7):
+        c = ws_cust.cell(row=1, column=col_i)
+        c.font = font_hdr
+        c.fill = fill_hdr
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border_cell
+
+    for i, cust in enumerate(data["customer_summary"], start=2):
+        ws_cust.append([
+            cust["customer_name"], cust["visits"], cust["items_count"],
+            cust["total_spent"], cust["last_order_date"], cust["tables_used"],
+        ])
+        for col_i in range(1, 7):
+            c = ws_cust.cell(row=i, column=col_i)
+            c.font = font_body
+            c.border = border_cell
+            if i % 2 == 1:
+                c.fill = fill_zebra
+            if col_i in (2, 3, 5):
+                c.alignment = Alignment(horizontal="center")
+            elif col_i == 4:
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+
+    if data["customer_summary"]:
+        last_r = len(data["customer_summary"]) + 1
+        ws_cust.cell(row=last_r + 1, column=1, value="TOTAL").font = font_bold
+        ws_cust.cell(row=last_r + 1, column=2, value=f"=SUM(B2:B{last_r})").font = font_bold
+        ws_cust.cell(row=last_r + 1, column=2).alignment = Alignment(horizontal="center")
+        ws_cust.cell(row=last_r + 1, column=3, value=f"=SUM(C2:C{last_r})").font = font_bold
+        ws_cust.cell(row=last_r + 1, column=3).alignment = Alignment(horizontal="center")
+        tr = ws_cust.cell(row=last_r + 1, column=4, value=f"=SUM(D2:D{last_r})")
+        tr.font = font_bold
+        tr.number_format = CURRENCY_FMT
+        tr.alignment = Alignment(horizontal="right")
+        for col_i in range(1, 7):
+            ws_cust.cell(row=last_r + 1, column=col_i).fill = fill_total
+            ws_cust.cell(row=last_r + 1, column=col_i).border = border_cell
+
+    ws_cust.freeze_panes = "A2"
+    ws_cust.auto_filter.ref = f"A1:F{max(1, len(data['customer_summary']) + 1)}"
+    for col_i, w in enumerate([24, 16, 15, 18, 16, 22], start=1):
+        ws_cust.column_dimensions[get_column_letter(col_i)].width = w
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
+
+def build_custom_orders_excel(
+    orders: list[dict],
+    columns: list[str],
+    include_total: bool,
+    period_label: str,
+    cafe_name: str,
+) -> io.BytesIO:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Custom List"
+
+    DARK_BROWN = "451A03"
+    AMBER_HDR = "92400E"
+    CREAM_ZEBRA = "FFFBEB"
+    BORDER_GRAY = "E7E5E4"
+    TEXT_DARK = "1C1917"
+    TOTAL_BG = "FDE68A"
+
+    thin_gray = Side(border_style="thin", color=BORDER_GRAY)
+    border_cell = Border(left=thin_gray, right=thin_gray, top=thin_gray, bottom=thin_gray)
+    fill_title = PatternFill("solid", fgColor=DARK_BROWN)
+    fill_hdr = PatternFill("solid", fgColor=AMBER_HDR)
+    fill_zebra = PatternFill("solid", fgColor=CREAM_ZEBRA)
+    fill_total = PatternFill("solid", fgColor=TOTAL_BG)
+
+    font_title = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    font_sub = Font(name="Calibri", size=10, italic=True, color="FDE68A")
+    font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    font_body = Font(name="Calibri", size=10, color=TEXT_DARK)
+    font_bold = Font(name="Calibri", size=10, bold=True, color=TEXT_DARK)
+    CURRENCY_FMT = "₹#,##0.00"
+
+    col_meta = {
+        "order_id": ("Order #", 11, "center"),
+        "date": ("Date (IST)", 14, "center"),
+        "time": ("Time", 12, "center"),
+        "table": ("Table", 12, "center"),
+        "customer_name": ("Customer Name", 22, "left"),
+        "items": ("Items", 38, "left"),
+        "qty": ("Qty", 10, "center"),
+        "price": ("Amount (₹)", 15, "right"),
+    }
+
+    valid_cols = [c for c in columns if c in col_meta]
+    if not valid_cols:
+        valid_cols = ["order_id", "date", "table", "customer_name", "items", "qty", "price"]
+
+    last_col_letter = get_column_letter(len(valid_cols))
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    ws["A1"] = f"{cafe_name} — Custom Export"
+    ws["A1"].font = font_title
+    ws["A1"].fill = fill_title
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 30
+
+    ws.merge_cells(f"A2:{last_col_letter}2")
+    ws["A2"] = f"{period_label}  |  Generated: {datetime.now(IST).strftime('%d %b %Y, %I:%M %p IST')}"
+    ws["A2"].font = font_sub
+    ws["A2"].fill = fill_title
+    ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[2].height = 20
+
+    ws.row_dimensions[4].height = 24
+    for idx, col_key in enumerate(valid_cols, start=1):
+        label, width, _ = col_meta[col_key]
+        cell = ws.cell(row=4, column=idx, value=label)
+        cell.font = font_hdr
+        cell.fill = fill_hdr
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border_cell
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    start_row = 5
+    for r_offset, o in enumerate(orders):
+        r = start_row + r_offset
+        for idx, col_key in enumerate(valid_cols, start=1):
+            _, _, align = col_meta[col_key]
+            val = o.get(col_key, "")
+            c = ws.cell(row=r, column=idx, value=val)
+            c.font = font_body
+            c.border = border_cell
+            c.alignment = Alignment(horizontal=align, vertical="center")
+            if r_offset % 2 == 1:
+                c.fill = fill_zebra
+            if col_key == "price":
+                c.number_format = CURRENCY_FMT
+
+    if include_total and orders:
+        end_row = start_row + len(orders) - 1
+        tot_r = end_row + 1
+        for idx, col_key in enumerate(valid_cols, start=1):
+            c = ws.cell(row=tot_r, column=idx)
+            c.fill = fill_total
+            c.border = border_cell
+            c.font = font_bold
+            if idx == 1 and col_key not in {"qty", "price"}:
+                c.value = "TOTAL"
+                c.alignment = Alignment(horizontal="center")
+            elif col_key == "qty":
+                col_let = get_column_letter(idx)
+                c.value = f"=SUM({col_let}{start_row}:{col_let}{end_row})"
+                c.alignment = Alignment(horizontal="center")
+            elif col_key == "price":
+                col_let = get_column_letter(idx)
+                c.value = f"=SUM({col_let}{start_row}:{col_let}{end_row})"
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+
+    ws.freeze_panes = "A5"
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
@@ -663,6 +867,45 @@ def delete_table(table_id: int, db: Session = Depends(get_db), manager: models.M
     return {"message": f"Table {table.table_number} deleted"}
 
 
+@app.post("/tables/{table_number}/close-bill")
+def close_table_bill(
+    table_number: int,
+    customer_name: str | None = Query(None),
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    table = db.query(models.Table).filter(
+        models.Table.cafe_id == manager.cafe_id,
+        models.Table.table_number == table_number,
+    ).first()
+    if not table:
+        raise HTTPException(status_code=404, detail="Table not found")
+
+    if customer_name and customer_name.strip():
+        with engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    "UPDATE orders SET is_billed = 1 "
+                    "WHERE cafe_id = :cid AND table_id = :tid "
+                    "AND LOWER(COALESCE(customer_name, 'Guest')) = LOWER(:cname) "
+                    "AND (is_billed = 0 OR is_billed IS NULL)"
+                ),
+                {"cid": manager.cafe_id, "tid": table.id, "cname": customer_name.strip()},
+            )
+    else:
+        with engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    "UPDATE orders SET is_billed = 1 "
+                    "WHERE cafe_id = :cid AND table_id = :tid "
+                    "AND (is_billed = 0 OR is_billed IS NULL)"
+                ),
+                {"cid": manager.cafe_id, "tid": table.id},
+            )
+
+    return {"closed_count": res.rowcount, "table_number": table_number}
+
+
 @app.get("/tables/{qr_token}/qr")
 def generate_qr_code(qr_token: str, request: Request, db: Session = Depends(get_db)):
     table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
@@ -733,7 +976,7 @@ def delete_menu_item(item_id: int, db: Session = Depends(get_db), manager: model
 
 
 # =======================
-# ORDERS (Serial Manager ID + Random 3-digit Customer Pin + Cooking Note)
+# ORDERS
 # =======================
 @app.post("/orders")
 def place_order(payload: dict, db: Session = Depends(get_db)):
@@ -785,7 +1028,10 @@ def place_order(payload: dict, db: Session = Depends(get_db)):
 
     with engine.begin() as conn:
         conn.execute(
-            text("UPDATE orders SET tracking_token = :tok, cooking_note = :note WHERE id = :oid"),
+            text(
+                "UPDATE orders SET tracking_token = :tok, cooking_note = :note, is_billed = 0 "
+                "WHERE id = :oid"
+            ),
             {"tok": tracking_token, "note": cooking_note, "oid": order.id},
         )
 
@@ -795,6 +1041,7 @@ def place_order(payload: dict, db: Session = Depends(get_db)):
         "tracking_token": tracking_token,
         "customer_name": order.customer_name,
         "cooking_note": cooking_note or "",
+        "is_billed": False,
         "status": order.status,
         "total_amount": order.total_amount,
         "created_at": order.created_at,
@@ -830,6 +1077,7 @@ def get_orders(
             "order_id": o.id,
             "tracking_token": extras.get(o.id, {}).get("tracking_token", ""),
             "cooking_note": extras.get(o.id, {}).get("cooking_note", ""),
+            "is_billed": extras.get(o.id, {}).get("is_billed", False),
             "table_number": o.table.table_number,
             "customer_name": o.customer_name or "Guest",
             "status": o.status,
@@ -879,6 +1127,7 @@ def track_orders(
             "order_id": o.id,
             "tracking_token": extras.get(o.id, {}).get("tracking_token", ""),
             "cooking_note": extras.get(o.id, {}).get("cooking_note", ""),
+            "is_billed": extras.get(o.id, {}).get("is_billed", False),
             "table_number": o.table.table_number,
             "customer_name": o.customer_name or "Guest",
             "status": o.status,
@@ -913,7 +1162,7 @@ def update_order_status(
 
 
 # =======================
-# SERVICE ALERTS (Call Waiter / Request Bill)
+# SERVICE ALERTS
 # =======================
 @app.post("/alerts")
 def create_service_alert(payload: dict, db: Session = Depends(get_db)):
@@ -986,6 +1235,63 @@ def export_analytics_excel(
     cafe = db.query(models.Cafe).filter(models.Cafe.id == manager.cafe_id).first()
     buf = build_styled_excel(data, cafe.name if cafe else "CafePilot")
     filename = f"CafePilot_Sales_{start_d.isoformat()}_to_{end_d.isoformat()}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/analytics/export-custom")
+def export_custom_list_excel(
+    mode: str = Query("month"),
+    target_date: str | None = Query(None, alias="date"),
+    year: int | None = Query(None),
+    month: int | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    fy_start_month: int = Query(4, ge=1, le=12),
+    columns: str = Query("order_id,date,table,customer_name,items,qty,price"),
+    include_total: bool = Query(True),
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    start_d, end_d, label = resolve_period(
+        mode, target_date, year, month, start_date, end_date, fy_start_month
+    )
+    all_orders = (
+        db.query(models.Order)
+        .filter(models.Order.cafe_id == manager.cafe_id)
+        .order_by(models.Order.created_at.desc())
+        .all()
+    )
+    period_orders = [
+        o for o in filter_orders_by_ist_dates(all_orders, start_d, end_d)
+        if o.status != "cancelled"
+    ]
+
+    rows = []
+    for o in period_orders:
+        dt_ist = to_ist(o.created_at)
+        items_str = ", ".join(f"{oi.menu_item.name} x{oi.quantity}" for oi in o.items)
+        qty_sum = sum(oi.quantity for oi in o.items)
+        rows.append({
+            "order_id": f"#{o.id}",
+            "date": dt_ist.strftime("%Y-%m-%d"),
+            "time": dt_ist.strftime("%I:%M %p"),
+            "table": f"Table {o.table.table_number}",
+            "customer_name": (o.customer_name or "Guest").strip() or "Guest",
+            "items": items_str,
+            "qty": qty_sum,
+            "price": round(o.total_amount, 2),
+        })
+
+    col_list = [c.strip() for c in columns.split(",") if c.strip()]
+    cafe = db.query(models.Cafe).filter(models.Cafe.id == manager.cafe_id).first()
+    buf = build_custom_orders_excel(
+        rows, col_list, include_total, label, cafe.name if cafe else "CafePilot"
+    )
+    filename = f"CafePilot_Custom_{start_d.isoformat()}_to_{end_d.isoformat()}.xlsx"
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
