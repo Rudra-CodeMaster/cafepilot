@@ -1,6 +1,7 @@
 import calendar
 import io
 import os
+import random
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -15,7 +16,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from . import auth, models, schemas
@@ -23,13 +24,31 @@ from .database import engine, get_db
 
 models.Base.metadata.create_all(bind=engine)
 
+
+def ensure_new_columns():
+    with engine.begin() as conn:
+        for stmt in [
+            "ALTER TABLE orders ADD COLUMN tracking_token VARCHAR(10)",
+            "ALTER TABLE orders ADD COLUMN cooking_note VARCHAR(300)",
+        ]:
+            try:
+                conn.execute(text(stmt))
+            except Exception:
+                pass  # Column already exists
+
+
+ensure_new_columns()
+
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 STATIC_DIR = "static"
 IST = ZoneInfo("Asia/Kolkata")
 
-app = FastAPI(title="CafePilot API", version="1.1.0")
+SERVICE_ALERTS: list[dict] = []
+ALERT_COUNTER = 0
+
+app = FastAPI(title="CafePilot API", version="1.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,6 +86,35 @@ def ist_day_bounds_utc(start_d: date, end_d: date) -> tuple[datetime, datetime]:
     return start_ist.astimezone(timezone.utc), end_ist.astimezone(timezone.utc)
 
 
+def generate_unique_3digit_token(db: Session, cafe_id: int) -> str:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT tracking_token FROM orders "
+                "WHERE cafe_id = :cid AND status IN ('pending', 'preparing', 'ready') "
+                "AND tracking_token IS NOT NULL"
+            ),
+            {"cid": cafe_id},
+        ).fetchall()
+    active_tokens = {r[0] for r in rows}
+    for _ in range(50):
+        candidate = str(random.randint(100, 999))
+        if candidate not in active_tokens:
+            return candidate
+    return str(random.randint(100, 999))
+
+
+def fetch_order_extras(order_ids: list[int]) -> dict[int, dict]:
+    if not order_ids:
+        return {}
+    placeholders = ",".join(str(int(i)) for i in order_ids)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(f"SELECT id, tracking_token, cooking_note FROM orders WHERE id IN ({placeholders})")
+        ).fetchall()
+    return {r[0]: {"tracking_token": r[1] or "", "cooking_note": r[2] or ""} for r in rows}
+
+
 def resolve_period(
     mode: str,
     target_date: str | None = None,
@@ -100,7 +148,6 @@ def resolve_period(
             s, e = e, s
         return s, e, f"Custom Range — {s.strftime('%d %b %Y')} to {e.strftime('%d %b %Y')}"
 
-    # Default: Financial / Calendar Year starting at fy_start_month
     if year is None:
         year = today_ist.year if today_ist.month >= fy_start_month else today_ist.year - 1
     s = date(year, fy_start_month, 1)
@@ -154,7 +201,6 @@ def compute_analytics_payload(
     total_orders = len(period_orders)
     avg_order_value = round(total_revenue / total_orders, 2) if total_orders > 0 else 0.0
 
-    # Daily trend (for charts)
     daily_map: dict[str, dict] = {}
     for o in period_orders:
         day_str = to_ist(o.created_at).date().isoformat()
@@ -164,7 +210,6 @@ def compute_analytics_payload(
         daily_map[day_str]["orders"] += 1
     daily_trend = [daily_map[k] for k in sorted(daily_map.keys())]
 
-    # Item & Category breakdown
     item_map: dict[str, dict] = {}
     cat_map: dict[str, dict] = {}
     order_rows = []
@@ -222,7 +267,6 @@ def compute_analytics_payload(
 def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     wb = Workbook()
 
-    # CafePilot warm espresso / amber palette
     DARK_BROWN = "451A03"
     AMBER_HDR = "92400E"
     AMBER_LIGHT = "FEF3C7"
@@ -236,7 +280,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     thin_gray = Side(border_style="thin", color=BORDER_GRAY)
     thin_amber = Side(border_style="medium", color=CARD_BORDER)
     border_cell = Border(left=thin_gray, right=thin_gray, top=thin_gray, bottom=thin_gray)
-    border_card = Border(left=thin_amber, right=thin_amber, top=thin_amber, bottom=thin_amber)
 
     fill_title = PatternFill("solid", fgColor=DARK_BROWN)
     fill_hdr = PatternFill("solid", fgColor=AMBER_HDR)
@@ -254,9 +297,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
 
     CURRENCY_FMT = "₹#,##0.00"
 
-    # =====================
-    # SHEET 1: SUMMARY
-    # =====================
     ws = wb.active
     ws.title = "Summary"
     ws.views.sheetView[0].showGridLines = False
@@ -275,7 +315,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
     ws.row_dimensions[2].height = 22
 
-    # KPI Cards
     ws.row_dimensions[3].height = 14
     top_item = data["best_selling_items"][0]["name"] if data["best_selling_items"] else "N/A"
     kpis = [
@@ -317,7 +356,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     ws["A7"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[7].height = 24
 
-    # Daily Trend Table on Summary
     ws.row_dimensions[8].height = 12
     headers_sum = ["Date", "Orders", "Revenue (₹)"]
     for idx, h in enumerate(headers_sum, start=1):
@@ -357,7 +395,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
             c.border = border_cell
             c.alignment = Alignment(horizontal="right" if col_i == 3 else "center")
 
-        # Embedded Bar Chart
         chart = BarChart()
         chart.type = "col"
         chart.style = 10
@@ -379,9 +416,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     for col_let, w in [("A", 16), ("B", 12), ("C", 16), ("D", 14), ("E", 16), ("F", 16)]:
         ws.column_dimensions[col_let].width = w
 
-    # =====================
-    # SHEET 2: ORDERS
-    # =====================
     ws_ord = wb.create_sheet("Orders")
     ord_headers = ["Order #", "Date (IST)", "Time", "Table", "Customer", "Status", "Items", "Total (₹)"]
     ws_ord.append(ord_headers)
@@ -395,14 +429,8 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
 
     for i, o in enumerate(data["orders"], start=2):
         ws_ord.append([
-            o["order_id"],
-            o["date"],
-            o["time"],
-            f"Table {o['table_number']}",
-            o["customer_name"],
-            o["status"].title(),
-            o["items_summary"],
-            o["total_amount"],
+            o["order_id"], o["date"], o["time"], f"Table {o['table_number']}",
+            o["customer_name"], o["status"].title(), o["items_summary"], o["total_amount"],
         ])
         for col_i in range(1, len(ord_headers) + 1):
             c = ws_ord.cell(row=i, column=col_i)
@@ -433,9 +461,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     for col_i, w in enumerate([10, 14, 12, 12, 18, 12, 42, 15], start=1):
         ws_ord.column_dimensions[get_column_letter(col_i)].width = w
 
-    # =====================
-    # SHEET 3: ITEM BREAKDOWN
-    # =====================
     ws_item = wb.create_sheet("Item Breakdown")
     item_headers = ["Item Name", "Category", "Qty Sold", "Revenue (₹)"]
     ws_item.append(item_headers)
@@ -479,9 +504,6 @@ def build_styled_excel(data: dict, cafe_name: str) -> io.BytesIO:
     for col_i, w in enumerate([28, 22, 12, 16], start=1):
         ws_item.column_dimensions[get_column_letter(col_i)].width = w
 
-    # =====================
-    # SHEET 4: CATEGORY SALES
-    # =====================
     ws_cat = wb.create_sheet("Category Sales")
     cat_headers = ["Category", "Qty Sold", "Revenue (₹)"]
     ws_cat.append(cat_headers)
@@ -539,7 +561,7 @@ def health():
 
 
 # =======================
-# IMAGE UPLOAD (Manager Protected)
+# IMAGE UPLOAD
 # =======================
 @app.post("/upload-image")
 async def upload_image(
@@ -549,26 +571,20 @@ async def upload_image(
 ):
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Only jpg, jpeg, png, webp, gif images are allowed",
-        )
-
+        raise HTTPException(status_code=400, detail="Only jpg, jpeg, png, webp, gif images are allowed")
     filename = f"{uuid.uuid4()}{ext}"
     filepath = os.path.join(UPLOAD_DIR, filename)
     contents = await file.read()
     if not contents:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
-
     with open(filepath, "wb") as f:
         f.write(contents)
-
     base_url = get_public_base_url(request)
     return {"image_url": f"{base_url}/uploads/{filename}"}
 
 
 # =======================
-# AUTH (Manager Login)
+# AUTH
 # =======================
 @app.post("/auth/register", response_model=schemas.TokenResponse)
 def register_manager(payload: schemas.ManagerRegister, db: Session = Depends(get_db)):
@@ -576,11 +592,9 @@ def register_manager(payload: schemas.ManagerRegister, db: Session = Depends(get
     existing = db.query(models.Manager).filter(func.lower(models.Manager.email) == email).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-
     cafe = models.Cafe(name=payload.cafe_name.strip())
     db.add(cafe)
     db.flush()
-
     manager = models.Manager(
         cafe_id=cafe.id,
         full_name=payload.full_name.strip(),
@@ -590,37 +604,23 @@ def register_manager(payload: schemas.ManagerRegister, db: Session = Depends(get
     db.add(manager)
     db.commit()
     db.refresh(manager)
-
     token = auth.create_access_token({"sub": str(manager.id), "cafe_id": cafe.id})
     return {
-        "access_token": token,
-        "token_type": "bearer",
-        "manager_id": manager.id,
-        "cafe_id": cafe.id,
-        "full_name": manager.full_name,
+        "access_token": token, "token_type": "bearer",
+        "manager_id": manager.id, "cafe_id": cafe.id, "full_name": manager.full_name,
     }
 
 
 @app.post("/auth/login", response_model=schemas.TokenResponse)
-def login_manager(
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db),
-):
+def login_manager(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     email = form_data.username.strip().lower()
     manager = db.query(models.Manager).filter(func.lower(models.Manager.email) == email).first()
     if not manager or not auth.verify_password(form_data.password, manager.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-        )
-
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     token = auth.create_access_token({"sub": str(manager.id), "cafe_id": manager.cafe_id})
     return {
-        "access_token": token,
-        "token_type": "bearer",
-        "manager_id": manager.id,
-        "cafe_id": manager.cafe_id,
-        "full_name": manager.full_name,
+        "access_token": token, "token_type": "bearer",
+        "manager_id": manager.id, "cafe_id": manager.cafe_id, "full_name": manager.full_name,
     }
 
 
@@ -638,60 +638,24 @@ def create_table(
         models.Table.table_number == payload.table_number,
     ).first()
     if existing:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Table {payload.table_number} already exists",
-        )
-
+        raise HTTPException(status_code=400, detail=f"Table {payload.table_number} already exists")
     token = str(uuid.uuid4())
-    table = models.Table(
-        cafe_id=manager.cafe_id,
-        table_number=payload.table_number,
-        qr_token=token,
-    )
+    table = models.Table(cafe_id=manager.cafe_id, table_number=payload.table_number, qr_token=token)
     db.add(table)
     db.commit()
     db.refresh(table)
-    return {
-        "id": table.id,
-        "table_number": table.table_number,
-        "qr_token": table.qr_token,
-        "qr_image_url": f"/tables/{table.qr_token}/qr",
-    }
+    return {"id": table.id, "table_number": table.table_number, "qr_token": table.qr_token, "qr_image_url": f"/tables/{table.qr_token}/qr"}
 
 
 @app.get("/tables")
-def list_tables(
-    db: Session = Depends(get_db),
-    manager: models.Manager = Depends(auth.get_current_manager),
-):
-    tables = (
-        db.query(models.Table)
-        .filter(models.Table.cafe_id == manager.cafe_id)
-        .order_by(models.Table.table_number.asc())
-        .all()
-    )
-    return [
-        {
-            "id": t.id,
-            "table_number": t.table_number,
-            "qr_token": t.qr_token,
-            "qr_image_url": f"/tables/{t.qr_token}/qr",
-        }
-        for t in tables
-    ]
+def list_tables(db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
+    tables = db.query(models.Table).filter(models.Table.cafe_id == manager.cafe_id).order_by(models.Table.table_number.asc()).all()
+    return [{"id": t.id, "table_number": t.table_number, "qr_token": t.qr_token, "qr_image_url": f"/tables/{t.qr_token}/qr"} for t in tables]
 
 
 @app.delete("/tables/{table_id}")
-def delete_table(
-    table_id: int,
-    db: Session = Depends(get_db),
-    manager: models.Manager = Depends(auth.get_current_manager),
-):
-    table = db.query(models.Table).filter(
-        models.Table.id == table_id,
-        models.Table.cafe_id == manager.cafe_id,
-    ).first()
+def delete_table(table_id: int, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
+    table = db.query(models.Table).filter(models.Table.id == table_id, models.Table.cafe_id == manager.cafe_id).first()
     if not table:
         raise HTTPException(status_code=404, detail="Table not found")
     db.delete(table)
@@ -704,11 +668,8 @@ def generate_qr_code(qr_token: str, request: Request, db: Session = Depends(get_
     table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
     if not table:
         raise HTTPException(status_code=404, detail="Table not found")
-
     base_url = get_public_base_url(request)
-    table_url = f"{base_url}/?qr={qr_token}"
-
-    qr = qrcode.make(table_url)
+    qr = qrcode.make(f"{base_url}/?qr={qr_token}")
     buf = io.BytesIO()
     qr.save(buf, format="PNG")
     buf.seek(0)
@@ -720,12 +681,7 @@ def validate_qr_token(qr_token: str, db: Session = Depends(get_db)):
     table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
     if not table:
         raise HTTPException(status_code=404, detail="Invalid QR code")
-    return {
-        "cafe_id": table.cafe_id,
-        "cafe_name": table.cafe.name,
-        "table_id": table.id,
-        "table_number": table.table_number,
-    }
+    return {"cafe_id": table.cafe_id, "cafe_name": table.cafe.name, "table_id": table.id, "table_number": table.table_number}
 
 
 # =======================
@@ -733,26 +689,16 @@ def validate_qr_token(qr_token: str, db: Session = Depends(get_db)):
 # =======================
 @app.get("/cafes/{cafe_id}/menu", response_model=list[schemas.MenuItemResponse])
 def get_menu(cafe_id: int, db: Session = Depends(get_db)):
-    return (
-        db.query(models.MenuItem)
-        .filter(models.MenuItem.cafe_id == cafe_id)
-        .order_by(models.MenuItem.id.asc())
-        .all()
-    )
+    return db.query(models.MenuItem).filter(models.MenuItem.cafe_id == cafe_id).order_by(models.MenuItem.id.asc()).all()
 
 
 @app.post("/menu", response_model=schemas.MenuItemResponse)
-def add_menu_item(
-    payload: schemas.MenuItemCreate,
-    db: Session = Depends(get_db),
-    manager: models.Manager = Depends(auth.get_current_manager),
-):
+def add_menu_item(payload: schemas.MenuItemCreate, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
     data = payload.model_dump()
     if isinstance(data.get("name"), str):
         data["name"] = data["name"].strip()
     if isinstance(data.get("image_url"), str):
         data["image_url"] = data["image_url"].strip() or None
-
     item = models.MenuItem(cafe_id=manager.cafe_id, **data)
     db.add(item)
     db.commit()
@@ -761,41 +707,24 @@ def add_menu_item(
 
 
 @app.patch("/menu/{item_id}", response_model=schemas.MenuItemResponse)
-def update_menu_item(
-    item_id: int,
-    payload: schemas.MenuItemUpdate,
-    db: Session = Depends(get_db),
-    manager: models.Manager = Depends(auth.get_current_manager),
-):
-    item = db.query(models.MenuItem).filter(
-        models.MenuItem.id == item_id,
-        models.MenuItem.cafe_id == manager.cafe_id,
-    ).first()
+def update_menu_item(item_id: int, payload: schemas.MenuItemUpdate, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
+    item = db.query(models.MenuItem).filter(models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
-
     for field, value in payload.model_dump(exclude_unset=True).items():
         if field == "name" and isinstance(value, str):
             value = value.strip()
         if field == "image_url" and isinstance(value, str):
             value = value.strip() or None
         setattr(item, field, value)
-
     db.commit()
     db.refresh(item)
     return item
 
 
 @app.delete("/menu/{item_id}")
-def delete_menu_item(
-    item_id: int,
-    db: Session = Depends(get_db),
-    manager: models.Manager = Depends(auth.get_current_manager),
-):
-    item = db.query(models.MenuItem).filter(
-        models.MenuItem.id == item_id,
-        models.MenuItem.cafe_id == manager.cafe_id,
-    ).first()
+def delete_menu_item(item_id: int, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
+    item = db.query(models.MenuItem).filter(models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
     db.delete(item)
@@ -804,21 +733,27 @@ def delete_menu_item(
 
 
 # =======================
-# ORDERS (Supports ?scope=today for IST current-day Live Orders)
+# ORDERS (Serial Manager ID + Random 3-digit Customer Pin + Cooking Note)
 # =======================
 @app.post("/orders")
-def place_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
-    table = db.query(models.Table).filter(models.Table.qr_token == payload.qr_token).first()
+def place_order(payload: dict, db: Session = Depends(get_db)):
+    qr_token = payload.get("qr_token", "")
+    table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
     if not table:
         raise HTTPException(status_code=404, detail="Invalid QR code")
 
-    if not payload.items:
+    items = payload.get("items") or []
+    if not items:
         raise HTTPException(status_code=400, detail="Order must include at least one item")
+
+    customer_name = (payload.get("customer_name") or "Guest").strip() or "Guest"
+    cooking_note = (payload.get("cooking_note") or "").strip()[:300] or None
+    tracking_token = generate_unique_3digit_token(db, table.cafe_id)
 
     order = models.Order(
         cafe_id=table.cafe_id,
         table_id=table.id,
-        customer_name=(payload.customer_name or "Guest").strip() or "Guest",
+        customer_name=customer_name,
         status="pending",
         total_amount=0.0,
     )
@@ -826,42 +761,49 @@ def place_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
     db.flush()
 
     total = 0.0
-    for entry in payload.items:
-        if entry.quantity <= 0:
+    for entry in items:
+        qty = int(entry.get("quantity", 0))
+        if qty <= 0:
             raise HTTPException(status_code=400, detail="Quantity must be at least 1")
         menu_item = db.query(models.MenuItem).filter(
-            models.MenuItem.id == entry.menu_item_id,
+            models.MenuItem.id == int(entry["menu_item_id"]),
             models.MenuItem.cafe_id == table.cafe_id,
             models.MenuItem.is_available == True,
         ).first()
         if not menu_item:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Menu item {entry.menu_item_id} unavailable",
-            )
-        line_total = menu_item.price * entry.quantity
-        total += line_total
+            raise HTTPException(status_code=404, detail="Menu item unavailable")
+        total += menu_item.price * qty
         db.add(models.OrderItem(
             order_id=order.id,
             menu_item_id=menu_item.id,
-            quantity=entry.quantity,
+            quantity=qty,
             unit_price=menu_item.price,
         ))
 
     order.total_amount = total
     db.commit()
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE orders SET tracking_token = :tok, cooking_note = :note WHERE id = :oid"),
+            {"tok": tracking_token, "note": cooking_note, "oid": order.id},
+        )
+
     db.refresh(order)
     return {
         "order_id": order.id,
+        "tracking_token": tracking_token,
         "customer_name": order.customer_name,
+        "cooking_note": cooking_note or "",
         "status": order.status,
         "total_amount": order.total_amount,
+        "created_at": order.created_at,
     }
 
 
 @app.get("/orders")
 def get_orders(
-    scope: str = Query("all", description="Use 'today' for current IST day only"),
+    scope: str = Query("all"),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     db: Session = Depends(get_db),
@@ -873,7 +815,6 @@ def get_orders(
         .order_by(models.Order.created_at.desc())
         .all()
     )
-
     if scope.strip().lower() == "today":
         today_ist = datetime.now(IST).date()
         orders = filter_orders_by_ist_dates(orders, today_ist, today_ist)
@@ -883,9 +824,12 @@ def get_orders(
         e = date.fromisoformat(end_date) if end_date else today_ist
         orders = filter_orders_by_ist_dates(orders, s, e)
 
+    extras = fetch_order_extras([o.id for o in orders])
     return [
         {
             "order_id": o.id,
+            "tracking_token": extras.get(o.id, {}).get("tracking_token", ""),
+            "cooking_note": extras.get(o.id, {}).get("cooking_note", ""),
             "table_number": o.table.table_number,
             "customer_name": o.customer_name or "Guest",
             "status": o.status,
@@ -902,28 +846,39 @@ def get_orders(
 
 @app.get("/orders/track")
 def track_orders(
-    ids: str = Query(..., description="Comma-separated order IDs for customer live tracking"),
+    ids: str | None = Query(None),
+    token: str | None = Query(None),
     db: Session = Depends(get_db),
 ):
-    parsed_ids = []
-    for raw in ids.split(","):
-        raw = raw.strip()
-        if raw.isdigit():
-            parsed_ids.append(int(raw))
+    matched_orders: list[models.Order] = []
 
-    if not parsed_ids:
-        return []
+    if token and token.strip():
+        clean_tok = token.replace("#", "").strip()
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT id FROM orders WHERE tracking_token = :tok ORDER BY id DESC LIMIT 1"),
+                {"tok": clean_tok},
+            ).fetchone()
+        if row:
+            o = db.query(models.Order).filter(models.Order.id == row[0]).first()
+            if o:
+                matched_orders = [o]
+    elif ids:
+        parsed_ids = [int(r.strip()) for r in ids.split(",") if r.strip().isdigit()]
+        if parsed_ids:
+            matched_orders = (
+                db.query(models.Order)
+                .filter(models.Order.id.in_(parsed_ids))
+                .order_by(models.Order.created_at.desc())
+                .all()
+            )
 
-    orders = (
-        db.query(models.Order)
-        .filter(models.Order.id.in_(parsed_ids))
-        .order_by(models.Order.created_at.desc())
-        .all()
-    )
-
+    extras = fetch_order_extras([o.id for o in matched_orders])
     return [
         {
             "order_id": o.id,
+            "tracking_token": extras.get(o.id, {}).get("tracking_token", ""),
+            "cooking_note": extras.get(o.id, {}).get("cooking_note", ""),
             "table_number": o.table.table_number,
             "customer_name": o.customer_name or "Guest",
             "status": o.status,
@@ -934,7 +889,7 @@ def track_orders(
                 for oi in o.items
             ],
         }
-        for o in orders
+        for o in matched_orders
     ]
 
 
@@ -949,11 +904,7 @@ def update_order_status(
     new_status = payload.status.strip().lower()
     if new_status not in allowed:
         raise HTTPException(status_code=400, detail=f"Status must be one of {sorted(allowed)}")
-
-    order = db.query(models.Order).filter(
-        models.Order.id == order_id,
-        models.Order.cafe_id == manager.cafe_id,
-    ).first()
+    order = db.query(models.Order).filter(models.Order.id == order_id, models.Order.cafe_id == manager.cafe_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     order.status = new_status
@@ -962,11 +913,49 @@ def update_order_status(
 
 
 # =======================
-# ANALYTICS & STYLED EXCEL EXPORT
+# SERVICE ALERTS (Call Waiter / Request Bill)
+# =======================
+@app.post("/alerts")
+def create_service_alert(payload: dict, db: Session = Depends(get_db)):
+    global ALERT_COUNTER
+    qr_token = payload.get("qr_token", "")
+    alert_type = payload.get("alert_type", "waiter")
+    if alert_type not in {"waiter", "bill"}:
+        raise HTTPException(status_code=400, detail="Invalid alert type")
+
+    table = db.query(models.Table).filter(models.Table.qr_token == qr_token).first()
+    if not table:
+        raise HTTPException(status_code=404, detail="Invalid QR code")
+
+    ALERT_COUNTER += 1
+    alert = {
+        "id": ALERT_COUNTER,
+        "table_number": table.table_number,
+        "alert_type": alert_type,
+        "created_at": datetime.now(IST).strftime("%I:%M %p"),
+    }
+    SERVICE_ALERTS.insert(0, alert)
+    return alert
+
+
+@app.get("/alerts")
+def list_service_alerts(manager: models.Manager = Depends(auth.get_current_manager)):
+    return SERVICE_ALERTS
+
+
+@app.delete("/alerts/{alert_id}")
+def dismiss_service_alert(alert_id: int, manager: models.Manager = Depends(auth.get_current_manager)):
+    global SERVICE_ALERTS
+    SERVICE_ALERTS = [a for a in SERVICE_ALERTS if a["id"] != alert_id]
+    return {"dismissed": alert_id}
+
+
+# =======================
+# ANALYTICS & EXCEL EXPORT
 # =======================
 @app.get("/analytics")
 def get_analytics(
-    mode: str = Query("fy", description="day | month | fy | range"),
+    mode: str = Query("fy"),
     target_date: str | None = Query(None, alias="date"),
     year: int | None = Query(None),
     month: int | None = Query(None),
@@ -976,21 +965,13 @@ def get_analytics(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    start_d, end_d, label = resolve_period(
-        mode=mode,
-        target_date=target_date,
-        year=year,
-        month=month,
-        start_date=start_date,
-        end_date=end_date,
-        fy_start_month=fy_start_month,
-    )
+    start_d, end_d, label = resolve_period(mode, target_date, year, month, start_date, end_date, fy_start_month)
     return compute_analytics_payload(db, manager.cafe_id, start_d, end_d, label)
 
 
 @app.get("/analytics/export")
 def export_analytics_excel(
-    mode: str = Query("fy", description="day | month | fy | range"),
+    mode: str = Query("fy"),
     target_date: str | None = Query(None, alias="date"),
     year: int | None = Query(None),
     month: int | None = Query(None),
@@ -1000,20 +981,10 @@ def export_analytics_excel(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    start_d, end_d, label = resolve_period(
-        mode=mode,
-        target_date=target_date,
-        year=year,
-        month=month,
-        start_date=start_date,
-        end_date=end_date,
-        fy_start_month=fy_start_month,
-    )
+    start_d, end_d, label = resolve_period(mode, target_date, year, month, start_date, end_date, fy_start_month)
     data = compute_analytics_payload(db, manager.cafe_id, start_d, end_d, label)
     cafe = db.query(models.Cafe).filter(models.Cafe.id == manager.cafe_id).first()
-    cafe_name = cafe.name if cafe else "CafePilot"
-
-    buf = build_styled_excel(data, cafe_name)
+    buf = build_styled_excel(data, cafe.name if cafe else "CafePilot")
     filename = f"CafePilot_Sales_{start_d.isoformat()}_to_{end_d.isoformat()}.xlsx"
     return StreamingResponse(
         buf,
@@ -1023,7 +994,7 @@ def export_analytics_excel(
 
 
 # =======================
-# SERVE REACT FRONTEND (static/)
+# SERVE REACT FRONTEND
 # =======================
 if os.path.isdir(STATIC_DIR):
     assets_dir = os.path.join(STATIC_DIR, "assets")
