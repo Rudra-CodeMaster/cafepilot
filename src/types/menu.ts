@@ -25,6 +25,7 @@ export interface Order {
   customerName: string;
   tableNumber: string;
   cookingNote?: string;
+  isBilled?: boolean;        // false = unpaid/open on table, true = paid/closed
   items: CartItem[];
   subtotal: number;
   gst: number;

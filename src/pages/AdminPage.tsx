@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   BellRing,
+  CheckCircle2,
   ChefHat,
   Clock,
   Copy,
@@ -21,6 +22,7 @@ import {
 import type { MenuItem, Order, OrderStatus, ServiceAlert } from '../types/menu';
 import {
   API_BASE,
+  apiCloseTableBill,
   apiCreateTable,
   apiDeleteTable,
   apiDismissServiceAlert,
@@ -150,6 +152,109 @@ function printThermalKOT(order: Order) {
   win.document.close();
 }
 
+function mergeOrderItems(targetOrders: Order[]) {
+  const itemMap = new Map<string, { name: string; qty: number; price: number }>();
+  targetOrders.forEach((order) => {
+    order.items.forEach((item) => {
+      const key = `${item.name.toLowerCase()}-${item.price}`;
+      const existing = itemMap.get(key);
+      if (existing) {
+        existing.qty += item.quantity;
+      } else {
+        itemMap.set(key, { name: item.name, qty: item.quantity, price: item.price });
+      }
+    });
+  });
+  return Array.from(itemMap.values());
+}
+
+function printCustomerBillHTML(
+  tableNumber: number,
+  guestLabel: string,
+  targetOrders: Order[]
+) {
+  const win = window.open('', '_blank', 'width=340,height=650');
+  if (!win) {
+    alert('Please allow popups to print the customer bill.');
+    return;
+  }
+
+  const mergedItems = mergeOrderItems(targetOrders);
+  const subtotal = mergedItems.reduce((sum, i) => sum + i.qty * i.price, 0);
+  const gst = Math.round(subtotal * 0.05);
+  const grandTotal = subtotal + gst;
+  const billTime = new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const rows = mergedItems
+    .map(
+      (i) => `
+        <tr>
+          <td style="padding:3px 0;">${i.name}</td>
+          <td style="text-align:center;padding:3px 4px;">${i.qty}</td>
+          <td style="text-align:right;padding:3px 0;">₹${i.qty * i.price}</td>
+        </tr>`
+    )
+    .join('');
+
+  win.document.write(`
+    <html>
+      <head>
+        <title>Bill - Table ${tableNumber}</title>
+        <style>
+          @page { size: 80mm auto; margin: 4mm; }
+          body { font-family: monospace; width: 72mm; margin: 0 auto; font-size: 12px; color: #000; }
+          h2 { text-align: center; margin: 0; font-size: 16px; }
+          .sub { text-align: center; font-size: 11px; margin-bottom: 8px; }
+          .line { border-top: 1px dashed #000; margin: 6px 0; }
+          table { width: 100%; border-collapse: collapse; }
+          th { text-align: left; border-bottom: 1px dashed #000; padding-bottom: 4px; font-size: 11px; }
+          .totals { margin-top: 6px; width: 100%; }
+          .totals td { padding: 2px 0; }
+          .grand { font-size: 14px; font-weight: bold; border-top: 1px dashed #000; padding-top: 5px; }
+          .footer { text-align: center; margin-top: 12px; font-size: 11px; }
+        </style>
+      </head>
+      <body onload="window.print(); window.close();">
+        <h2>CAFEPILOT</h2>
+        <div class="sub">Customer Tax Invoice</div>
+        <div class="line"></div>
+        <div><b>Table:</b> Table ${tableNumber}</div>
+        <div><b>Guest:</b> ${guestLabel}</div>
+        <div><b>Orders:</b> ${targetOrders.map((o) => o.tokenNumber).join(', ')}</div>
+        <div><b>Date:</b> ${billTime}</div>
+        <div class="line"></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th style="text-align:center;">Qty</th>
+              <th style="text-align:right;">Amt</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div class="line"></div>
+        <table class="totals">
+          <tr><td>Subtotal</td><td style="text-align:right;">₹${subtotal}</td></tr>
+          <tr><td>GST (5%)</td><td style="text-align:right;">₹${gst}</td></tr>
+          <tr><td class="grand">TOTAL</td><td class="grand" style="text-align:right;">₹${grandTotal}</td></tr>
+        </table>
+        <div class="line"></div>
+        <div class="footer">Thank you for visiting CafePilot!</div>
+      </body>
+    </html>
+  `);
+  win.document.close();
+}
+
 export default function AdminPage({
   orders,
   menuItems,
@@ -164,6 +269,11 @@ export default function AdminPage({
 
   // Service Alerts (Call Waiter / Request Bill)
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
+
+  // Bill Preview & Split-by-Guest Modal State
+  const [billModalAlert, setBillModalAlert] = useState<ServiceAlert | null>(null);
+  const [selectedBillGuest, setSelectedBillGuest] = useState<string>('ALL');
+  const [isClosingBill, setIsClosingBill] = useState(false);
 
   // Tables & QR State
   const [tables, setTables] = useState<CafeTable[]>([]);
@@ -212,6 +322,45 @@ export default function AdminPage({
     });
   }, [orders, orderSearch]);
 
+  // Compute unpaid orders & guests for the currently open Bill Modal
+  const billModalUnpaidOrders = useMemo(() => {
+    if (!billModalAlert) return [];
+    const label = `Table ${billModalAlert.table_number}`;
+    return orders.filter(
+      (o) =>
+        o.tableNumber.toLowerCase() === label.toLowerCase() &&
+        !o.isBilled
+    );
+  }, [billModalAlert, orders]);
+
+  const billModalGuests = useMemo(() => {
+    const map = new Map<string, number>();
+    billModalUnpaidOrders.forEach((o) => {
+      const g = o.customerName || 'Guest';
+      map.set(g, (map.get(g) || 0) + o.total);
+    });
+    return Array.from(map.entries()).map(([guest, amt]) => ({ guest, amt }));
+  }, [billModalUnpaidOrders]);
+
+  const billModalSelectedOrders = useMemo(() => {
+    if (selectedBillGuest === 'ALL') return billModalUnpaidOrders;
+    return billModalUnpaidOrders.filter(
+      (o) => (o.customerName || 'Guest') === selectedBillGuest
+    );
+  }, [billModalUnpaidOrders, selectedBillGuest]);
+
+  const billModalMergedItems = useMemo(
+    () => mergeOrderItems(billModalSelectedOrders),
+    [billModalSelectedOrders]
+  );
+
+  const billModalSubtotal = billModalMergedItems.reduce(
+    (s, i) => s + i.qty * i.price,
+    0
+  );
+  const billModalGst = Math.round(billModalSubtotal * 0.05);
+  const billModalGrandTotal = billModalSubtotal + billModalGst;
+
   const filteredTables = tableInput.trim()
     ? tables.filter((t) => String(t.table_number) === tableInput.trim())
     : tables;
@@ -236,7 +385,6 @@ export default function AdminPage({
     loadTables();
   }, []);
 
-  // Poll live Call Waiter / Request Bill alerts every 3 seconds
   useEffect(() => {
     const loadAlerts = () => {
       apiFetchServiceAlerts()
@@ -254,6 +402,40 @@ export default function AdminPage({
       setAlerts((prev) => prev.filter((a) => a.id !== alertId));
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const handleOpenBillModal = (alert: ServiceAlert) => {
+    setBillModalAlert(alert);
+    setSelectedBillGuest('ALL');
+  };
+
+  const handleMarkBillPaid = async () => {
+    if (!billModalAlert) return;
+    setIsClosingBill(true);
+    try {
+      const targetCustomer =
+        selectedBillGuest === 'ALL' ? undefined : selectedBillGuest;
+      await apiCloseTableBill(billModalAlert.table_number, targetCustomer);
+
+      // Dismiss the bill alert if all unpaid orders on the table are now closed
+      const remainingAfter =
+        selectedBillGuest === 'ALL'
+          ? 0
+          : billModalUnpaidOrders.filter(
+              (o) => (o.customerName || 'Guest') !== selectedBillGuest
+            ).length;
+
+      if (remainingAfter === 0) {
+        await apiDismissServiceAlert(billModalAlert.id);
+        setAlerts((prev) => prev.filter((a) => a.id !== billModalAlert.id));
+      }
+
+      setBillModalAlert(null);
+    } catch (err: any) {
+      alert(err.message || 'Failed to mark bill as paid');
+    } finally {
+      setIsClosingBill(false);
     }
   };
 
@@ -421,13 +603,13 @@ export default function AdminPage({
         </div>
       </div>
 
-      {/* LIVE SERVICE ALERTS BANNER (Call Waiter / Request Bill) */}
+      {/* LIVE SERVICE ALERTS BANNER */}
       {alerts.length > 0 && (
         <div className="mt-5 space-y-2">
           {alerts.map((alert) => (
             <div
               key={alert.id}
-              className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-xs ${
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-xs ${
                 alert.alert_type === 'bill'
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
                   : 'border-amber-300 bg-amber-50 text-amber-900'
@@ -447,12 +629,25 @@ export default function AdminPage({
                   ({alert.created_at})
                 </span>
               </div>
-              <button
-                onClick={() => handleDismissAlert(alert.id)}
-                className="rounded-lg border border-current/20 bg-white px-3 py-1 text-xs font-bold hover:bg-stone-50 cursor-pointer"
-              >
-                Done
-              </button>
+
+              <div className="flex items-center gap-2">
+                {alert.alert_type === 'bill' && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenBillModal(alert)}
+                    className="flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    View / Print Bill
+                  </button>
+                )}
+                <button
+                  onClick={() => handleDismissAlert(alert.id)}
+                  className="rounded-lg border border-current/20 bg-white px-3 py-1.5 text-xs font-bold hover:bg-stone-50 cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -489,10 +684,9 @@ export default function AdminPage({
         </div>
       </div>
 
-      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD (Pending | Preparing | Ready) */}
+      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD */}
       {activeTab === 'orders' && (
         <section className="mt-8 space-y-5">
-          {/* Search Bar */}
           <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-sm font-bold text-stone-900">
@@ -515,7 +709,6 @@ export default function AdminPage({
             </div>
           </div>
 
-          {/* 3-Column Kanban Layout */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
             {BOARD_COLUMNS.map((col) => {
               const colOrders = filteredActiveOrders.filter(
@@ -527,7 +720,6 @@ export default function AdminPage({
                   key={col.status}
                   className="flex flex-col rounded-2xl border border-stone-200 bg-stone-50/70 p-3"
                 >
-                  {/* Column Header */}
                   <div
                     className={`mb-3 flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${col.headerBg}`}
                   >
@@ -546,7 +738,6 @@ export default function AdminPage({
                     </span>
                   </div>
 
-                  {/* Column Cards */}
                   <div className="flex max-h-[620px] flex-col gap-3 overflow-y-auto pr-0.5">
                     {colOrders.length === 0 ? (
                       <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 py-10 text-center text-xs text-stone-400">
@@ -877,8 +1068,150 @@ export default function AdminPage({
         </section>
       )}
 
-      {/* TAB 4: SALES ANALYSIS & EXCEL EXPORT */}
+      {/* TAB 4: SALES ANALYSIS */}
       {activeTab === 'sales' && <SalesAnalysis />}
+
+      {/* BILL PREVIEW & SPLIT-BY-GUEST MODAL */}
+      {billModalAlert && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setBillModalAlert(null)}
+            className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs"
+          />
+
+          <div className="relative z-10 w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-stone-900">
+                  Table {billModalAlert.table_number} — Unpaid Bill
+                </h3>
+                <p className="text-xs text-stone-500">
+                  Only unpaid orders since last closed bill are included.
+                </p>
+              </div>
+              <button
+                onClick={() => setBillModalAlert(null)}
+                className="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {billModalUnpaidOrders.length === 0 ? (
+              <div className="py-10 text-center">
+                <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600" />
+                <p className="mt-2 text-sm font-bold text-stone-800">
+                  No unpaid orders for Table {billModalAlert.table_number}
+                </p>
+                <p className="mt-1 text-xs text-stone-500">
+                  All previous orders on this table are already marked as paid.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Split by Customer Pills */}
+                <div className="mt-4">
+                  <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                    Select Guest (Split Bill)
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBillGuest('ALL')}
+                      className={`rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        selectedBillGuest === 'ALL'
+                          ? 'bg-stone-900 text-white'
+                          : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      All Unpaid (₹
+                      {billModalUnpaidOrders.reduce((s, o) => s + o.total, 0)})
+                    </button>
+                    {billModalGuests.map(({ guest, amt }) => (
+                      <button
+                        key={guest}
+                        type="button"
+                        onClick={() => setSelectedBillGuest(guest)}
+                        className={`rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                          selectedBillGuest === guest
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                        }`}
+                      >
+                        {guest} (₹{amt})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Merged Item List */}
+                <div className="mt-4 max-h-52 overflow-y-auto rounded-2xl border border-stone-200 bg-stone-50 p-4">
+                  <p className="mb-2 text-[11px] font-semibold text-stone-500">
+                    Orders: {billModalSelectedOrders.map((o) => o.tokenNumber).join(', ')}
+                  </p>
+                  <ul className="space-y-1.5 text-xs">
+                    {billModalMergedItems.map((item) => (
+                      <li
+                        key={`${item.name}-${item.price}`}
+                        className="flex items-center justify-between text-stone-800"
+                      >
+                        <span>
+                          <b>{item.qty}×</b> {item.name}
+                        </span>
+                        <span className="font-semibold">
+                          ₹{item.qty * item.price}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-3 space-y-1 border-t border-stone-200 pt-2.5 text-xs">
+                    <div className="flex justify-between text-stone-500">
+                      <span>Subtotal</span>
+                      <span>₹{billModalSubtotal}</span>
+                    </div>
+                    <div className="flex justify-between text-stone-500">
+                      <span>GST (5%)</span>
+                      <span>₹{billModalGst}</span>
+                    </div>
+                    <div className="flex justify-between pt-1 text-sm font-extrabold text-emerald-800">
+                      <span>Grand Total</span>
+                      <span>₹{billModalGrandTotal}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      printCustomerBillHTML(
+                        billModalAlert.table_number,
+                        selectedBillGuest === 'ALL'
+                          ? `Table ${billModalAlert.table_number} Guests`
+                          : selectedBillGuest,
+                        billModalSelectedOrders
+                      )
+                    }
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white py-2.5 text-xs font-bold text-stone-800 hover:bg-stone-100 cursor-pointer"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Print 80mm Bill
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isClosingBill}
+                    onClick={handleMarkBillPaid}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {isClosingBill ? 'Closing...' : 'Mark Paid'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ADD / EDIT MENU ITEM MODAL */}
       {isModalOpen && (

@@ -276,6 +276,7 @@ function mapBackendOrder(row: any): Order {
     customerName: row.customer_name || 'Guest',
     tableNumber: `Table ${row.table_number}`,
     cookingNote: row.cooking_note || '',
+    isBilled: Boolean(row.is_billed),
     items: (row.items || []).map((i: any, idx: number) => ({
       id: `${row.order_id}-${idx}`,
       name: i.name,
@@ -330,6 +331,21 @@ export async function apiUpdateOrderStatus(orderId: string, status: OrderStatus)
     body: JSON.stringify({ status: STATUS_TO_BACKEND[status] }),
   });
   if (!res.ok) throw new Error('Failed to update order status');
+  return res.json();
+}
+
+export async function apiCloseTableBill(
+  tableNumber: number,
+  customerName?: string
+) {
+  const qs = customerName
+    ? `?customer_name=${encodeURIComponent(customerName)}`
+    : '';
+  const res = await fetch(`${API_BASE}/tables/${tableNumber}/close-bill${qs}`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error('Failed to close table bill');
   return res.json();
 }
 
