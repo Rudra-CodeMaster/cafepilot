@@ -270,8 +270,9 @@ export default function AdminPage({
   // Service Alerts (Call Waiter / Request Bill)
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
 
-  // Bill Preview & Split-by-Guest Modal State
-  const [billModalAlert, setBillModalAlert] = useState<ServiceAlert | null>(null);
+  // Bill Preview & Split-by-Guest Modal State (can open from alert OR permanent table card)
+  const [billModalTableNumber, setBillModalTableNumber] = useState<number | null>(null);
+  const [billModalAlertId, setBillModalAlertId] = useState<number | null>(null);
   const [selectedBillGuest, setSelectedBillGuest] = useState<string>('ALL');
   const [isClosingBill, setIsClosingBill] = useState(false);
 
@@ -322,16 +323,53 @@ export default function AdminPage({
     });
   }, [orders, orderSearch]);
 
-  // Compute unpaid orders & guests for the currently open Bill Modal
+  // Permanent list of tables that currently have UNPAID orders (stays visible even after clicking Done on alerts)
+  const openTableBills = useMemo(() => {
+    const map = new Map<
+      number,
+      { tableNumber: number; orderCount: number; subtotal: number; guests: Set<string> }
+    >();
+
+    orders.forEach((o) => {
+      if (o.isBilled) return;
+      const numMatch = o.tableNumber.match(/\d+/);
+      if (!numMatch) return;
+      const tableNum = Number(numMatch[0]);
+      const existing = map.get(tableNum);
+      const guest = o.customerName || 'Guest';
+      if (existing) {
+        existing.orderCount += 1;
+        existing.subtotal += o.total;
+        existing.guests.add(guest);
+      } else {
+        map.set(tableNum, {
+          tableNumber: tableNum,
+          orderCount: 1,
+          subtotal: o.total,
+          guests: new Set([guest]),
+        });
+      }
+    });
+
+    return Array.from(map.values())
+      .map((entry) => ({
+        ...entry,
+        guestsList: Array.from(entry.guests),
+        grandTotal: entry.subtotal + Math.round(entry.subtotal * 0.05),
+      }))
+      .sort((a, b) => a.tableNumber - b.tableNumber);
+  }, [orders]);
+
+  // Unpaid orders & guests for the currently open Bill Modal
   const billModalUnpaidOrders = useMemo(() => {
-    if (!billModalAlert) return [];
-    const label = `Table ${billModalAlert.table_number}`;
+    if (billModalTableNumber === null) return [];
+    const label = `Table ${billModalTableNumber}`;
     return orders.filter(
       (o) =>
         o.tableNumber.toLowerCase() === label.toLowerCase() &&
         !o.isBilled
     );
-  }, [billModalAlert, orders]);
+  }, [billModalTableNumber, orders]);
 
   const billModalGuests = useMemo(() => {
     const map = new Map<string, number>();
@@ -405,20 +443,20 @@ export default function AdminPage({
     }
   };
 
-  const handleOpenBillModal = (alert: ServiceAlert) => {
-    setBillModalAlert(alert);
+  const handleOpenBillModal = (tableNumber: number, alertId: number | null = null) => {
+    setBillModalTableNumber(tableNumber);
+    setBillModalAlertId(alertId);
     setSelectedBillGuest('ALL');
   };
 
   const handleMarkBillPaid = async () => {
-    if (!billModalAlert) return;
+    if (billModalTableNumber === null) return;
     setIsClosingBill(true);
     try {
       const targetCustomer =
         selectedBillGuest === 'ALL' ? undefined : selectedBillGuest;
-      await apiCloseTableBill(billModalAlert.table_number, targetCustomer);
+      await apiCloseTableBill(billModalTableNumber, targetCustomer);
 
-      // Dismiss the bill alert if all unpaid orders on the table are now closed
       const remainingAfter =
         selectedBillGuest === 'ALL'
           ? 0
@@ -426,12 +464,13 @@ export default function AdminPage({
               (o) => (o.customerName || 'Guest') !== selectedBillGuest
             ).length;
 
-      if (remainingAfter === 0) {
-        await apiDismissServiceAlert(billModalAlert.id);
-        setAlerts((prev) => prev.filter((a) => a.id !== billModalAlert.id));
+      if (remainingAfter === 0 && billModalAlertId !== null) {
+        await apiDismissServiceAlert(billModalAlertId);
+        setAlerts((prev) => prev.filter((a) => a.id !== billModalAlertId));
       }
 
-      setBillModalAlert(null);
+      setBillModalTableNumber(null);
+      setBillModalAlertId(null);
     } catch (err: any) {
       alert(err.message || 'Failed to mark bill as paid');
     } finally {
@@ -634,7 +673,7 @@ export default function AdminPage({
                 {alert.alert_type === 'bill' && (
                   <button
                     type="button"
-                    onClick={() => handleOpenBillModal(alert)}
+                    onClick={() => handleOpenBillModal(alert.table_number, alert.id)}
                     className="flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 cursor-pointer"
                   >
                     <Printer className="h-3.5 w-3.5" />
@@ -684,9 +723,9 @@ export default function AdminPage({
         </div>
       </div>
 
-      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD */}
+      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD + PERMANENT OPEN TABLE BILLS */}
       {activeTab === 'orders' && (
-        <section className="mt-8 space-y-5">
+        <section className="mt-8 space-y-6">
           <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-sm font-bold text-stone-900">
@@ -842,6 +881,62 @@ export default function AdminPage({
                 </div>
               );
             })}
+          </div>
+
+          {/* PERMANENT OPEN TABLE BILLS (UNPAID) */}
+          <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
+            <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-stone-900">
+                  <Receipt className="h-4 w-4 text-emerald-700" />
+                  Open Table Bills — Unpaid ({openTableBills.length})
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Always accessible even after you click &quot;Done&quot; on an alert banner. Stays here until marked paid.
+                </p>
+              </div>
+            </div>
+
+            {openTableBills.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-200 py-8 text-center text-xs text-stone-400">
+                No unpaid table bills right now.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {openTableBills.map((tb) => (
+                  <div
+                    key={tb.tableNumber}
+                    className="flex flex-col justify-between rounded-xl border border-emerald-200 bg-emerald-50/40 p-4"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="rounded-lg bg-stone-900 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                          Table {tb.tableNumber}
+                        </span>
+                        <span className="text-xs font-bold text-emerald-800">
+                          ₹{tb.grandTotal}
+                        </span>
+                      </div>
+                      <p className="mt-2 truncate text-xs font-semibold text-stone-800">
+                        {tb.guestsList.join(', ')}
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {tb.orderCount} unpaid {tb.orderCount === 1 ? 'order' : 'orders'} (incl. 5% GST)
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenBillModal(tb.tableNumber, null)}
+                      className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      View / Print Bill
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -1072,10 +1167,13 @@ export default function AdminPage({
       {activeTab === 'sales' && <SalesAnalysis />}
 
       {/* BILL PREVIEW & SPLIT-BY-GUEST MODAL */}
-      {billModalAlert && (
+      {billModalTableNumber !== null && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            onClick={() => setBillModalAlert(null)}
+            onClick={() => {
+              setBillModalTableNumber(null);
+              setBillModalAlertId(null);
+            }}
             className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs"
           />
 
@@ -1083,14 +1181,17 @@ export default function AdminPage({
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
               <div>
                 <h3 className="text-lg font-bold text-stone-900">
-                  Table {billModalAlert.table_number} — Unpaid Bill
+                  Table {billModalTableNumber} — Unpaid Bill
                 </h3>
                 <p className="text-xs text-stone-500">
                   Only unpaid orders since last closed bill are included.
                 </p>
               </div>
               <button
-                onClick={() => setBillModalAlert(null)}
+                onClick={() => {
+                  setBillModalTableNumber(null);
+                  setBillModalAlertId(null);
+                }}
                 className="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1101,7 +1202,7 @@ export default function AdminPage({
               <div className="py-10 text-center">
                 <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600" />
                 <p className="mt-2 text-sm font-bold text-stone-800">
-                  No unpaid orders for Table {billModalAlert.table_number}
+                  No unpaid orders for Table {billModalTableNumber}
                 </p>
                 <p className="mt-1 text-xs text-stone-500">
                   All previous orders on this table are already marked as paid.
@@ -1109,7 +1210,6 @@ export default function AdminPage({
               </div>
             ) : (
               <>
-                {/* Split by Customer Pills */}
                 <div className="mt-4">
                   <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-stone-500">
                     Select Guest (Split Bill)
@@ -1144,7 +1244,6 @@ export default function AdminPage({
                   </div>
                 </div>
 
-                {/* Merged Item List */}
                 <div className="mt-4 max-h-52 overflow-y-auto rounded-2xl border border-stone-200 bg-stone-50 p-4">
                   <p className="mb-2 text-[11px] font-semibold text-stone-500">
                     Orders: {billModalSelectedOrders.map((o) => o.tokenNumber).join(', ')}
@@ -1185,9 +1284,9 @@ export default function AdminPage({
                     type="button"
                     onClick={() =>
                       printCustomerBillHTML(
-                        billModalAlert.table_number,
+                        billModalTableNumber,
                         selectedBillGuest === 'ALL'
-                          ? `Table ${billModalAlert.table_number} Guests`
+                          ? `Table ${billModalTableNumber} Guests`
                           : selectedBillGuest,
                         billModalSelectedOrders
                       )
