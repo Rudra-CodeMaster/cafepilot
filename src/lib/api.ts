@@ -262,6 +262,33 @@ export async function apiPlaceOrder(
   return res.json();
 }
 
+function mapBackendOrder(row: any): Order {
+  const subtotal = row.total_amount;
+  const gst = Math.round(subtotal * 0.05);
+  return {
+    id: String(row.order_id),
+    tokenNumber: `#CP-${100 + Number(row.order_id)}`,
+    customerName: row.customer_name || 'Guest',
+    tableNumber: `Table ${row.table_number}`,
+    items: (row.items || []).map((i: any, idx: number) => ({
+      id: `${row.order_id}-${idx}`,
+      name: i.name,
+      description: '',
+      price: i.unit_price,
+      category: 'Hot Beverages',
+      image: '',
+      isVeg: true,
+      inStock: true,
+      quantity: i.quantity,
+    })),
+    subtotal,
+    gst,
+    total: subtotal,
+    status: STATUS_TO_FRONTEND[row.status] ?? 'Pending',
+    createdAt: formatTimeIST(row.created_at),
+  };
+}
+
 export async function apiFetchOrders(
   scope: 'today' | 'all' = 'today'
 ): Promise<Order[]> {
@@ -270,33 +297,17 @@ export async function apiFetchOrders(
   });
   if (!res.ok) throw new Error('Failed to fetch orders');
   const rows = await res.json();
+  return rows.map(mapBackendOrder);
+}
 
-  return rows.map((row: any) => {
-    const subtotal = row.total_amount;
-    const gst = Math.round(subtotal * 0.05);
-    return {
-      id: String(row.order_id),
-      tokenNumber: `#CP-${100 + Number(row.order_id)}`,
-      customerName: row.customer_name || 'Guest',
-      tableNumber: `Table ${row.table_number}`,
-      items: (row.items || []).map((i: any, idx: number) => ({
-        id: `${row.order_id}-${idx}`,
-        name: i.name,
-        description: '',
-        price: i.unit_price,
-        category: 'Hot Beverages',
-        image: '',
-        isVeg: true,
-        inStock: true,
-        quantity: i.quantity,
-      })),
-      subtotal,
-      gst,
-      total: subtotal,
-      status: STATUS_TO_FRONTEND[row.status] ?? 'Pending',
-      createdAt: formatTimeIST(row.created_at),
-    } as Order;
-  });
+export async function apiTrackOrders(orderIds: string[]): Promise<Order[]> {
+  if (orderIds.length === 0) return [];
+  const res = await fetch(
+    `${API_BASE}/orders/track?ids=${encodeURIComponent(orderIds.join(','))}`
+  );
+  if (!res.ok) throw new Error('Failed to track orders');
+  const rows = await res.json();
+  return rows.map(mapBackendOrder);
 }
 
 export async function apiUpdateOrderStatus(orderId: string, status: OrderStatus) {

@@ -24,6 +24,7 @@ import {
   apiFetchOrders,
   apiPlaceOrder,
   apiToggleMenuStock,
+  apiTrackOrders,
   apiUpdateMenuItem,
   apiUpdateOrderStatus,
   fetchMenu,
@@ -104,7 +105,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Auto-refresh orders every 3 seconds when manager token is present
+  // 1. Manager view: fetch ALL today's orders every 3s when logged in
   useEffect(() => {
     if (!isAdminUnlocked) return;
 
@@ -118,6 +119,21 @@ export default function App() {
     const interval = setInterval(loadOrders, 3000);
     return () => clearInterval(interval);
   }, [isAdminUnlocked]);
+
+  // 2. Customer view: poll live status for THIS phone's orders every 3s (no login needed)
+  useEffect(() => {
+    if (isAdminUnlocked || myOrderIds.length === 0) return;
+
+    const trackMine = () => {
+      apiTrackOrders(myOrderIds)
+        .then((data) => setOrders(data))
+        .catch(() => {});
+    };
+
+    trackMine();
+    const interval = setInterval(trackMine, 3000);
+    return () => clearInterval(interval);
+  }, [isAdminUnlocked, myOrderIds]);
 
   useEffect(() => {
     const handleHashChange = () => {
