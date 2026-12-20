@@ -270,7 +270,9 @@ function mapBackendOrder(row: any): Order {
   return {
     id: String(row.order_id),
     tokenNumber: `#CP-${100 + Number(row.order_id)}`,
-    trackingToken: row.tracking_token ? `#${row.tracking_token}` : `#${100 + Number(row.order_id)}`,
+    trackingToken: row.tracking_token
+      ? `#${row.tracking_token}`
+      : `#${100 + Number(row.order_id)}`,
     customerName: row.customer_name || 'Guest',
     tableNumber: `Table ${row.table_number}`,
     cookingNote: row.cooking_note || '',
@@ -387,6 +389,34 @@ export async function apiDownloadSalesExcel(params: AnalyticsParams) {
   const disposition = res.headers.get('Content-Disposition') || '';
   const match = disposition.match(/filename="([^"]+)"/);
   const filename = match ? match[1] : 'CafePilot_Sales_Report.xlsx';
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function apiDownloadCustomExcel(
+  params: AnalyticsParams,
+  columns: string[],
+  includeTotal: boolean
+) {
+  const qs = buildAnalyticsQuery(params);
+  const fullQs = `${qs}&columns=${encodeURIComponent(columns.join(','))}&include_total=${includeTotal}`;
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/analytics/export-custom?${fullQs}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('Failed to export custom list');
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : 'CafePilot_Custom_List.xlsx';
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

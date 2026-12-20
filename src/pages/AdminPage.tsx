@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  BellRing,
   ChefHat,
   Clock,
   Copy,
@@ -9,17 +10,21 @@ import {
   Package,
   Pencil,
   Plus,
+  Printer,
   QrCode,
+  Receipt,
   Search,
   Trash2,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type { MenuItem, Order, OrderStatus } from '../types/menu';
+import type { MenuItem, Order, OrderStatus, ServiceAlert } from '../types/menu';
 import {
   API_BASE,
   apiCreateTable,
   apiDeleteTable,
+  apiDismissServiceAlert,
+  apiFetchServiceAlerts,
   apiFetchTables,
   apiUploadImage,
 } from '../lib/api';
@@ -100,6 +105,51 @@ const DEFAULT_ITEM_CATEGORIES: string[] = [
 const DEFAULT_ITEM_IMAGE =
   'https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=600&q=80';
 
+function printThermalKOT(order: Order) {
+  const win = window.open('', '_blank', 'width=320,height=600');
+  if (!win) {
+    alert('Please allow popups to print the KOT receipt.');
+    return;
+  }
+
+  const rows = order.items
+    .map(
+      (i) =>
+        `<tr><td style="font-weight:bold;padding:4px 0;vertical-align:top;">${i.quantity}x</td><td style="padding:4px 0 4px 8px;">${i.name}</td></tr>`
+    )
+    .join('');
+
+  win.document.write(`
+    <html>
+      <head>
+        <title>KOT ${order.tokenNumber}</title>
+        <style>
+          @page { size: 80mm auto; margin: 4mm; }
+          body { font-family: monospace; width: 72mm; margin: 0 auto; font-size: 13px; color: #000; }
+          h2 { text-align: center; margin: 0 0 6px; font-size: 16px; }
+          .meta { border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 6px 0; margin: 6px 0; line-height: 1.5; }
+          table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+          .note { margin-top: 10px; padding: 6px; border: 1px solid #000; font-weight: bold; }
+          .footer { margin-top: 12px; border-top: 1px dashed #000; padding-top: 6px; text-align: center; font-size: 11px; }
+        </style>
+      </head>
+      <body onload="window.print(); window.close();">
+        <h2>CAFEPILOT — KOT</h2>
+        <div class="meta">
+          <div><b>Table:</b> ${order.tableNumber}</div>
+          <div><b>Serial:</b> ${order.tokenNumber} &nbsp; <b>PIN:</b> ${order.trackingToken || '-'}</div>
+          <div><b>Name:</b> ${order.customerName}</div>
+          <div><b>Time:</b> ${order.createdAt}</div>
+        </div>
+        <table>${rows}</table>
+        ${order.cookingNote ? `<div class="note">NOTE: ${order.cookingNote}</div>` : ''}
+        <div class="footer">Kitchen Order Ticket</div>
+      </body>
+    </html>
+  `);
+  win.document.close();
+}
+
 export default function AdminPage({
   orders,
   menuItems,
@@ -111,6 +161,9 @@ export default function AdminPage({
 }: AdminPageProps) {
   const [activeTab, setActiveTab] = useState<'orders' | 'stock' | 'tables' | 'sales'>('orders');
   const [orderSearch, setOrderSearch] = useState('');
+
+  // Service Alerts (Call Waiter / Request Bill)
+  const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
 
   // Tables & QR State
   const [tables, setTables] = useState<CafeTable[]>([]);
@@ -151,6 +204,7 @@ export default function AdminPage({
       const itemsMatch = o.items.some((i) => i.name.toLowerCase().includes(q));
       return (
         o.tokenNumber.toLowerCase().includes(q) ||
+        (o.trackingToken || '').toLowerCase().includes(q) ||
         o.tableNumber.toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
         itemsMatch
@@ -181,6 +235,27 @@ export default function AdminPage({
   useEffect(() => {
     loadTables();
   }, []);
+
+  // Poll live Call Waiter / Request Bill alerts every 3 seconds
+  useEffect(() => {
+    const loadAlerts = () => {
+      apiFetchServiceAlerts()
+        .then((data) => setAlerts(data))
+        .catch(() => {});
+    };
+    loadAlerts();
+    const interval = setInterval(loadAlerts, 3000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handleDismissAlert = async (alertId: number) => {
+    try {
+      await apiDismissServiceAlert(alertId);
+      setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const handleCreateTable = async () => {
     const num = Number(tableInput);
@@ -346,6 +421,43 @@ export default function AdminPage({
         </div>
       </div>
 
+      {/* LIVE SERVICE ALERTS BANNER (Call Waiter / Request Bill) */}
+      {alerts.length > 0 && (
+        <div className="mt-5 space-y-2">
+          {alerts.map((alert) => (
+            <div
+              key={alert.id}
+              className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-xs ${
+                alert.alert_type === 'bill'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-300 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 text-sm font-bold">
+                {alert.alert_type === 'bill' ? (
+                  <Receipt className="h-5 w-5 text-emerald-700" />
+                ) : (
+                  <BellRing className="h-5 w-5 text-amber-700 animate-pulse" />
+                )}
+                <span>
+                  Table {alert.table_number} —{' '}
+                  {alert.alert_type === 'bill' ? 'Requested Bill' : 'Called Waiter'}
+                </span>
+                <span className="text-xs font-medium opacity-70">
+                  ({alert.created_at})
+                </span>
+              </div>
+              <button
+                onClick={() => handleDismissAlert(alert.id)}
+                className="rounded-lg border border-current/20 bg-white px-3 py-1 text-xs font-bold hover:bg-stone-50 cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Quick Stats */}
       <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
@@ -397,8 +509,8 @@ export default function AdminPage({
                 type="text"
                 value={orderSearch}
                 onChange={(e) => setOrderSearch(e.target.value)}
-                placeholder="Search table, token, item..."
-                className="w-full rounded-xl border border-stone-200 bg-stone-50 py-1.5 pl-8 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700 focus:bg-white sm:w-60"
+                placeholder="Search table, token, PIN, item..."
+                className="w-full rounded-xl border border-stone-200 bg-stone-50 py-1.5 pl-8 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700 focus:bg-white sm:w-64"
               />
             </div>
           </div>
@@ -452,15 +564,20 @@ export default function AdminPage({
                             className={`rounded-xl border border-stone-200 bg-white p-4 shadow-xs ${col.accentBorder}`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="rounded-lg bg-stone-900 px-2 py-0.5 text-xs font-extrabold text-white">
                                   {order.tableNumber}
                                 </span>
                                 <span className="font-mono text-[11px] font-bold text-stone-500">
                                   {order.tokenNumber}
                                 </span>
+                                {order.trackingToken && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                                    PIN {order.trackingToken}
+                                  </span>
+                                )}
                               </div>
-                              <span className="flex items-center gap-1 text-[11px] text-stone-400">
+                              <span className="flex shrink-0 items-center gap-1 text-[11px] text-stone-400">
                                 <Clock className="h-3 w-3" />
                                 {order.createdAt}
                               </span>
@@ -496,18 +613,35 @@ export default function AdminPage({
                               ))}
                             </ul>
 
-                            <div className="mt-3 flex items-center justify-between border-t border-stone-100 pt-2.5">
+                            {order.cookingNote && (
+                              <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                                Note: {order.cookingNote}
+                              </div>
+                            )}
+
+                            <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
                               <span className="text-sm font-extrabold text-emerald-700">
                                 ₹{order.total}
                               </span>
-                              <button
-                                onClick={() =>
-                                  onUpdateOrderStatus(order.id, col.nextStatus)
-                                }
-                                className={`rounded-lg px-3 py-1.5 text-xs font-bold shadow-xs transition cursor-pointer ${col.btnClass}`}
-                              >
-                                {col.actionLabel}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => printThermalKOT(order)}
+                                  title="Print 80mm KOT Receipt (no prices)"
+                                  className="flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-stone-700 transition hover:bg-stone-100 cursor-pointer"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  Print KOT
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    onUpdateOrderStatus(order.id, col.nextStatus)
+                                  }
+                                  className={`rounded-lg px-3 py-1.5 text-xs font-bold shadow-xs transition cursor-pointer ${col.btnClass}`}
+                                >
+                                  {col.actionLabel}
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );

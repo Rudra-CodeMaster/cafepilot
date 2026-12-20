@@ -23,6 +23,7 @@ import {
   apiDeleteMenuItem,
   apiFetchOrders,
   apiPlaceOrder,
+  apiSendServiceAlert,
   apiToggleMenuStock,
   apiTrackOrders,
   apiUpdateMenuItem,
@@ -242,6 +243,12 @@ export default function App() {
     }
   };
 
+  const handleServiceAlert = async (alertType: 'waiter' | 'bill') => {
+    const params = new URLSearchParams(window.location.search);
+    const qrToken = params.get('qr') || DEFAULT_QR_TOKEN;
+    await apiSendServiceAlert(qrToken, alertType);
+  };
+
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     try {
       await apiUpdateOrderStatus(orderId, status);
@@ -337,6 +344,7 @@ export default function App() {
         onCartClick={() => setIsCartOpen(true)}
         onTrackClick={() => setIsTrackerOpen(true)}
         onExitAdmin={handleExitAdmin}
+        onServiceAlert={handleServiceAlert}
       />
 
       {isAdminRoute ? (
