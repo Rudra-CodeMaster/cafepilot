@@ -15,7 +15,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type { MenuCategory, MenuItem, Order, OrderStatus } from '../types/menu';
+import type { MenuItem, Order, OrderStatus } from '../types/menu';
 import {
   API_BASE,
   apiCreateTable,
@@ -88,7 +88,7 @@ const BOARD_COLUMNS: {
   },
 ];
 
-const ITEM_CATEGORIES: Exclude<MenuCategory, 'All'>[] = [
+const DEFAULT_ITEM_CATEGORIES: string[] = [
   'Hot Beverages',
   'Cold Coffee & Shakes',
   'Quick Bites & Fries',
@@ -125,11 +125,20 @@ export default function AdminPage({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
-  const [category, setCategory] = useState<Exclude<MenuCategory, 'All'>>('Hot Beverages');
+  const [category, setCategory] = useState<string>('Hot Beverages');
+  const [customCategory, setCustomCategory] = useState('');
   const [image, setImage] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isVeg, setIsVeg] = useState(true);
   const [isBestseller, setIsBestseller] = useState(false);
+
+  const allCategories = useMemo(() => {
+    const set = new Set<string>(DEFAULT_ITEM_CATEGORIES);
+    menuItems.forEach((item) => {
+      if (item.category?.trim()) set.add(item.category.trim());
+    });
+    return Array.from(set);
+  }, [menuItems]);
 
   const activeOrdersCount = orders.filter((o) => o.status !== 'Served').length;
   const totalRevenue = orders.reduce((sum, o) => sum + o.total, 0);
@@ -218,6 +227,7 @@ export default function AdminPage({
     setDescription('');
     setPrice('');
     setCategory('Hot Beverages');
+    setCustomCategory('');
     setImage('');
     setIsVeg(true);
     setIsBestseller(false);
@@ -230,6 +240,7 @@ export default function AdminPage({
     setDescription(item.description);
     setPrice(String(item.price));
     setCategory(item.category);
+    setCustomCategory('');
     setImage(item.image);
     setIsVeg(item.isVeg);
     setIsBestseller(Boolean(item.isBestseller));
@@ -239,7 +250,9 @@ export default function AdminPage({
   const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
     const numericPrice = Number(price);
-    if (!name.trim() || numericPrice <= 0) return;
+    const finalCategory =
+      category === '__other__' ? customCategory.trim() : category;
+    if (!name.trim() || numericPrice <= 0 || !finalCategory) return;
 
     const cleanImage = image.trim() || DEFAULT_ITEM_IMAGE;
 
@@ -249,7 +262,7 @@ export default function AdminPage({
         name: name.trim(),
         description: description.trim() || 'Freshly prepared at CafePilot.',
         price: numericPrice,
-        category,
+        category: finalCategory,
         image: cleanImage,
         isVeg,
         isBestseller,
@@ -259,7 +272,7 @@ export default function AdminPage({
         name: name.trim(),
         description: description.trim() || 'Freshly prepared at CafePilot.',
         price: numericPrice,
-        category,
+        category: finalCategory,
         image: cleanImage,
         isVeg,
         isBestseller,
@@ -791,19 +804,34 @@ export default function AdminPage({
                   </label>
                   <select
                     value={category}
-                    onChange={(e) =>
-                      setCategory(e.target.value as Exclude<MenuCategory, 'All'>)
-                    }
+                    onChange={(e) => setCategory(e.target.value)}
                     className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none focus:border-amber-700"
                   >
-                    {ITEM_CATEGORIES.map((cat) => (
+                    {allCategories.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
                     ))}
+                    <option value="__other__">+ Other (Create New Category)</option>
                   </select>
                 </div>
               </div>
+
+              {category === '__other__' && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-amber-800">
+                    New Category Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value)}
+                    placeholder="e.g. Toasty, Cold Drink, Burgers..."
+                    className="w-full rounded-xl border border-amber-400 bg-amber-50/40 px-3 py-2 text-sm text-stone-900 outline-none focus:border-amber-700"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-stone-700">

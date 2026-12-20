@@ -1,18 +1,11 @@
-export type MenuCategory =
-  | 'All'
-  | 'Hot Beverages'
-  | 'Cold Coffee & Shakes'
-  | 'Quick Bites & Fries'
-  | 'Burgers & Sandwiches'
-  | 'Pizza & Pasta'
-  | 'Desserts & Bakery';
+export type MenuCategory = string;
 
 export interface MenuItem {
   id: string;
   name: string;
   description: string;
   price: number;
-  category: Exclude<MenuCategory, 'All'>;
+  category: string;
   image: string;
   isVeg: boolean;
   isBestseller?: boolean;

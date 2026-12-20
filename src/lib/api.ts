@@ -22,6 +22,24 @@ const STATUS_TO_BACKEND: Record<OrderStatus, string> = {
   Served: 'completed',
 };
 
+export function formatTimeIST(dateStr: string): string {
+  if (!dateStr) return '';
+  const iso =
+    dateStr.includes('T') &&
+    !dateStr.endsWith('Z') &&
+    !/[+-]\d{2}:\d{2}$/.test(dateStr)
+      ? `${dateStr}Z`
+      : dateStr;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return dateStr;
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export type AnalyticsMode = 'day' | 'month' | 'fy' | 'range';
 
 export interface AnalyticsParams {
@@ -276,10 +294,7 @@ export async function apiFetchOrders(
       gst,
       total: subtotal,
       status: STATUS_TO_FRONTEND[row.status] ?? 'Pending',
-      createdAt: new Date(row.created_at).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
+      createdAt: formatTimeIST(row.created_at),
     } as Order;
   });
 }
