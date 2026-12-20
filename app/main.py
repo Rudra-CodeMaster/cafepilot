@@ -26,16 +26,19 @@ models.Base.metadata.create_all(bind=engine)
 
 
 def ensure_new_columns():
-    with engine.begin() as conn:
-        for stmt in [
-            "ALTER TABLE orders ADD COLUMN tracking_token VARCHAR(10)",
-            "ALTER TABLE orders ADD COLUMN cooking_note VARCHAR(300)",
-            "ALTER TABLE orders ADD COLUMN is_billed BOOLEAN DEFAULT 0",
-        ]:
-            try:
+    is_pg = "postgres" in str(engine.url).lower()
+    bool_default = "BOOLEAN DEFAULT FALSE" if is_pg else "BOOLEAN DEFAULT 0"
+    stmts = [
+        "ALTER TABLE orders ADD COLUMN tracking_token VARCHAR(10)",
+        "ALTER TABLE orders ADD COLUMN cooking_note VARCHAR(300)",
+        f"ALTER TABLE orders ADD COLUMN is_billed {bool_default}",
+    ]
+    for stmt in stmts:
+        try:
+            with engine.begin() as conn:
                 conn.execute(text(stmt))
-            except Exception:
-                pass
+        except Exception:
+            pass  # Column already exists
 
 
 ensure_new_columns()
@@ -49,7 +52,7 @@ IST = ZoneInfo("Asia/Kolkata")
 SERVICE_ALERTS: list[dict] = []
 ALERT_COUNTER = 0
 
-app = FastAPI(title="CafePilot API", version="1.3.0")
+app = FastAPI(title="CafePilot API", version="1.3.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -885,10 +888,10 @@ def close_table_bill(
         with engine.begin() as conn:
             res = conn.execute(
                 text(
-                    "UPDATE orders SET is_billed = 1 "
+                    "UPDATE orders SET is_billed = TRUE "
                     "WHERE cafe_id = :cid AND table_id = :tid "
                     "AND LOWER(COALESCE(customer_name, 'Guest')) = LOWER(:cname) "
-                    "AND (is_billed = 0 OR is_billed IS NULL)"
+                    "AND (is_billed = FALSE OR is_billed IS NULL)"
                 ),
                 {"cid": manager.cafe_id, "tid": table.id, "cname": customer_name.strip()},
             )
@@ -896,9 +899,9 @@ def close_table_bill(
         with engine.begin() as conn:
             res = conn.execute(
                 text(
-                    "UPDATE orders SET is_billed = 1 "
+                    "UPDATE orders SET is_billed = TRUE "
                     "WHERE cafe_id = :cid AND table_id = :tid "
-                    "AND (is_billed = 0 OR is_billed IS NULL)"
+                    "AND (is_billed = FALSE OR is_billed IS NULL)"
                 ),
                 {"cid": manager.cafe_id, "tid": table.id},
             )
@@ -1029,10 +1032,10 @@ def place_order(payload: dict, db: Session = Depends(get_db)):
     with engine.begin() as conn:
         conn.execute(
             text(
-                "UPDATE orders SET tracking_token = :tok, cooking_note = :note, is_billed = 0 "
+                "UPDATE orders SET tracking_token = :tok, cooking_note = :note, is_billed = :billed "
                 "WHERE id = :oid"
             ),
-            {"tok": tracking_token, "note": cooking_note, "oid": order.id},
+            {"tok": tracking_token, "note": cooking_note, "billed": False, "oid": order.id},
         )
 
     db.refresh(order)
