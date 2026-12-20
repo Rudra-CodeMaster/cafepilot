@@ -900,6 +900,44 @@ def get_orders(
     ]
 
 
+@app.get("/orders/track")
+def track_orders(
+    ids: str = Query(..., description="Comma-separated order IDs for customer live tracking"),
+    db: Session = Depends(get_db),
+):
+    parsed_ids = []
+    for raw in ids.split(","):
+        raw = raw.strip()
+        if raw.isdigit():
+            parsed_ids.append(int(raw))
+
+    if not parsed_ids:
+        return []
+
+    orders = (
+        db.query(models.Order)
+        .filter(models.Order.id.in_(parsed_ids))
+        .order_by(models.Order.created_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "order_id": o.id,
+            "table_number": o.table.table_number,
+            "customer_name": o.customer_name or "Guest",
+            "status": o.status,
+            "total_amount": o.total_amount,
+            "created_at": o.created_at,
+            "items": [
+                {"name": oi.menu_item.name, "quantity": oi.quantity, "unit_price": oi.unit_price}
+                for oi in o.items
+            ],
+        }
+        for o in orders
+    ]
+
+
 @app.patch("/orders/{order_id}/status")
 def update_order_status(
     order_id: int,
