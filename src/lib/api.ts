@@ -1,4 +1,4 @@
-import type { CartItem, MenuItem, Order, OrderStatus } from '../types/menu';
+import type { CartItem, MenuItem, Order, OrderStatus, ServiceAlert } from '../types/menu';
 import { MENU_ITEMS as localMenuData } from '../data/menuData';
 
 export const API_BASE = '';
@@ -241,7 +241,8 @@ export async function apiDeleteMenuItem(itemId: string) {
 export async function apiPlaceOrder(
   qrToken: string,
   cartItems: CartItem[],
-  customerName: string
+  customerName: string,
+  cookingNote: string = ''
 ) {
   const res = await fetch(`${API_BASE}/orders`, {
     method: 'POST',
@@ -249,6 +250,7 @@ export async function apiPlaceOrder(
     body: JSON.stringify({
       qr_token: qrToken,
       customer_name: customerName,
+      cooking_note: cookingNote.trim() || null,
       items: cartItems.map((ci) => ({
         menu_item_id: Number(ci.id),
         quantity: ci.quantity,
@@ -268,8 +270,10 @@ function mapBackendOrder(row: any): Order {
   return {
     id: String(row.order_id),
     tokenNumber: `#CP-${100 + Number(row.order_id)}`,
+    trackingToken: row.tracking_token ? `#${row.tracking_token}` : `#${100 + Number(row.order_id)}`,
     customerName: row.customer_name || 'Guest',
     tableNumber: `Table ${row.table_number}`,
+    cookingNote: row.cooking_note || '',
     items: (row.items || []).map((i: any, idx: number) => ({
       id: `${row.order_id}-${idx}`,
       name: i.name,
@@ -300,11 +304,18 @@ export async function apiFetchOrders(
   return rows.map(mapBackendOrder);
 }
 
-export async function apiTrackOrders(orderIds: string[]): Promise<Order[]> {
-  if (orderIds.length === 0) return [];
-  const res = await fetch(
-    `${API_BASE}/orders/track?ids=${encodeURIComponent(orderIds.join(','))}`
-  );
+export async function apiTrackOrders(
+  orderIds: string[],
+  token?: string
+): Promise<Order[]> {
+  const qs = new URLSearchParams();
+  if (orderIds.length > 0) qs.set('ids', orderIds.join(','));
+  if (token && token.trim()) {
+    qs.set('token', token.replace('#', '').trim());
+  }
+  if (!qs.toString()) return [];
+
+  const res = await fetch(`${API_BASE}/orders/track?${qs.toString()}`);
   if (!res.ok) throw new Error('Failed to track orders');
   const rows = await res.json();
   return rows.map(mapBackendOrder);
@@ -317,6 +328,38 @@ export async function apiUpdateOrderStatus(orderId: string, status: OrderStatus)
     body: JSON.stringify({ status: STATUS_TO_BACKEND[status] }),
   });
   if (!res.ok) throw new Error('Failed to update order status');
+  return res.json();
+}
+
+// ---------- SERVICE ALERTS (Call Waiter / Request Bill) ----------
+export async function apiSendServiceAlert(
+  qrToken: string,
+  alertType: 'waiter' | 'bill'
+) {
+  const res = await fetch(`${API_BASE}/alerts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qr_token: qrToken, alert_type: alertType }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Could not send request');
+  }
+  return res.json();
+}
+
+export async function apiFetchServiceAlerts(): Promise<ServiceAlert[]> {
+  const res = await fetch(`${API_BASE}/alerts`, { headers: authHeaders() });
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function apiDismissServiceAlert(alertId: number) {
+  const res = await fetch(`${API_BASE}/alerts/${alertId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error('Failed to dismiss alert');
   return res.json();
 }
 

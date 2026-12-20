@@ -78,6 +78,7 @@ export default function App() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
   const [tokenSearch, setTokenSearch] = useState('');
+  const [searchedOrders, setSearchedOrders] = useState<Order[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [myOrderIds, setMyOrderIds] = useState<string[]>(() => {
     try {
@@ -90,7 +91,6 @@ export default function App() {
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
   const [flyTrigger, setFlyTrigger] = useState<FlyTrigger | null>(null);
 
-  // Auto-refresh menu every 3 seconds so stock, image, and price updates sync live
   useEffect(() => {
     const loadMenu = () => {
       fetchMenu()
@@ -105,7 +105,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // 1. Manager view: fetch ALL today's orders every 3s when logged in
+  // Manager polling
   useEffect(() => {
     if (!isAdminUnlocked) return;
 
@@ -120,7 +120,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [isAdminUnlocked]);
 
-  // 2. Customer view: poll live status for THIS phone's orders every 3s (no login needed)
+  // Customer polling (no login required)
   useEffect(() => {
     if (isAdminUnlocked || myOrderIds.length === 0) return;
 
@@ -134,6 +134,21 @@ export default function App() {
     const interval = setInterval(trackMine, 3000);
     return () => clearInterval(interval);
   }, [isAdminUnlocked, myOrderIds]);
+
+  // Live random 3-digit token search from any phone
+  useEffect(() => {
+    const clean = tokenSearch.replace('#', '').trim();
+    if (!clean) {
+      setSearchedOrders([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      apiTrackOrders([], clean)
+        .then((data) => setSearchedOrders(data))
+        .catch(() => setSearchedOrders([]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [tokenSearch]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -149,10 +164,7 @@ export default function App() {
   ).length;
 
   const trackedOrders = tokenSearch.trim()
-    ? orders.filter(
-        (o) =>
-          o.tokenNumber.toLowerCase() === tokenSearch.trim().toLowerCase()
-      )
+    ? searchedOrders
     : orders.filter((o) => myOrderIds.includes(o.id));
 
   const handleAddToCart = (item: MenuItem) => {
@@ -182,7 +194,11 @@ export default function App() {
     setCartItems((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handlePlaceOrder = async (customerName: string, tableNumber: string) => {
+  const handlePlaceOrder = async (
+    customerName: string,
+    tableNumber: string,
+    cookingNote: string = ''
+  ) => {
     const params = new URLSearchParams(window.location.search);
     const qrToken = params.get('qr') || DEFAULT_QR_TOKEN;
 
@@ -194,12 +210,16 @@ export default function App() {
     const total = subtotal + gst;
 
     try {
-      const res = await apiPlaceOrder(qrToken, cartItems, customerName);
+      const res = await apiPlaceOrder(qrToken, cartItems, customerName, cookingNote);
       const newOrder: Order = {
         id: String(res.order_id),
         tokenNumber: `#CP-${100 + Number(res.order_id)}`,
+        trackingToken: res.tracking_token
+          ? `#${res.tracking_token}`
+          : `#${100 + Number(res.order_id)}`,
         customerName,
         tableNumber,
+        cookingNote: res.cooking_note || cookingNote,
         items: cartItems,
         subtotal,
         gst,
@@ -416,7 +436,7 @@ export default function App() {
                   Track Your Order
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Live kitchen &amp; serving status for your table
+                  Enter your 3-digit PIN token to track live status
                 </p>
               </div>
               <button
@@ -434,7 +454,7 @@ export default function App() {
                   type="text"
                   value={tokenSearch}
                   onChange={(e) => setTokenSearch(e.target.value)}
-                  placeholder="Enter exact token (e.g. #CP-104)..."
+                  placeholder="Enter 3-digit PIN (e.g. 482)..."
                   className="w-full rounded-xl border border-stone-200 bg-white py-2 pl-9 pr-3 text-xs text-stone-900 outline-none focus:border-amber-700"
                 />
               </div>
@@ -446,12 +466,12 @@ export default function App() {
                   <Utensils className="mx-auto h-7 w-7 text-stone-400" />
                   <p className="mt-2 text-sm font-semibold text-stone-700">
                     {tokenSearch.trim()
-                      ? 'No order matched that exact token'
+                      ? 'No order matched that 3-digit PIN'
                       : 'No orders placed from this device yet'}
                   </p>
                   <p className="mt-1 text-xs text-stone-500">
                     {tokenSearch.trim()
-                      ? 'Double-check your token number (e.g. #CP-104).'
+                      ? 'Double-check the 3-digit PIN shown on your confirmation receipt.'
                       : 'Place an order from the menu to track it live here.'}
                   </p>
                 </div>
@@ -470,7 +490,7 @@ export default function App() {
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="text-base font-extrabold text-amber-800">
-                              {order.tokenNumber}
+                              PIN {order.trackingToken}
                             </span>
                             <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-semibold text-stone-700">
                               {order.tableNumber}
@@ -580,10 +600,10 @@ export default function App() {
               <div className="flex items-center justify-between rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3">
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wider text-amber-800">
-                    Order Token
+                    Tracking PIN
                   </p>
                   <p className="text-2xl font-extrabold text-amber-900">
-                    {latestOrder.tokenNumber}
+                    {latestOrder.trackingToken}
                   </p>
                 </div>
                 <div className="text-right">
