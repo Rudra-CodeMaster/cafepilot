@@ -27,6 +27,7 @@ import {
   apiUpdateMenuItem,
   apiUpdateOrderStatus,
   fetchMenu,
+  formatTimeIST,
   isManagerLoggedIn,
   loginManager,
   logoutManager,
@@ -188,10 +189,7 @@ export default function App() {
         gst,
         total,
         status: 'Pending',
-        createdAt: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+        createdAt: formatTimeIST(res.created_at || new Date().toISOString()),
       };
 
       setOrders((prev) => [newOrder, ...prev]);
