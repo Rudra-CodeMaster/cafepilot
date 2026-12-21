@@ -267,6 +267,10 @@ export default function App() {
       }
       return [...prev, { ...item, quantity: 1 }];
     });
+
+    // Show instant "Added to cart" pop-up
+    setOrderSuccessToast(`Added ${item.name} to cart`);
+    setTimeout(() => setOrderSuccessToast(''), 2000);
   };
 
   const handleUpdateQuantity = (id: string, delta: number) => {
@@ -399,6 +403,7 @@ export default function App() {
   };
 
   const cartCount = cart.reduce((sum, c) => sum + c.quantity, 0);
+  const cartSubtotal = cart.reduce((sum, c) => sum + c.price * c.quantity, 0);
   const activeTrackedCount = trackedOrders.filter(
     (o) => o.status !== 'Served'
   ).length;
@@ -502,7 +507,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-10">
+      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 pb-24 sm:px-6 lg:px-10">
         {/* Hero */}
         <section className="rounded-3xl bg-stone-900 px-6 py-8 text-white sm:px-10 sm:py-10">
           <span className="inline-block rounded-full bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-300">
@@ -715,7 +720,9 @@ export default function App() {
             <div className="mt-4 flex items-center justify-between gap-2 border-t border-stone-100 pt-3">
               <button
                 type="button"
-                onClick={() => handleServiceAlert('bill').catch((e) => alert(e.message))}
+                onClick={() =>
+                  handleServiceAlert('bill').catch((e) => alert(e.message))
+                }
                 className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 cursor-pointer"
               >
                 <Receipt className="h-3.5 w-3.5" />
@@ -734,6 +741,36 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Floating Cart Bar (shows whenever cart has items) */}
+      {cartCount > 0 && !isCartOpen && (
+        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-2rem)] max-w-md -translate-x-1/2">
+          <button
+            type="button"
+            onClick={() => setIsCartOpen(true)}
+            className="flex w-full items-center justify-between rounded-2xl bg-stone-900 px-4 py-3 text-white shadow-2xl transition hover:bg-stone-800 active:scale-[0.99] cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-7 min-w-7 items-center justify-center rounded-xl bg-amber-400 px-2 text-xs font-extrabold text-stone-950">
+                {cartCount}
+              </span>
+              <div className="text-left">
+                <p className="text-xs font-bold leading-tight">
+                  {cartCount === 1 ? '1 item added' : `${cartCount} items added`}
+                </p>
+                <p className="text-[11px] font-medium text-stone-300">
+                  ₹{cartSubtotal} + GST
+                </p>
+              </div>
+            </div>
+
+            <span className="flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white">
+              <ShoppingBag className="h-3.5 w-3.5" />
+              View Cart
+            </span>
+          </button>
         </div>
       )}
     </div>
