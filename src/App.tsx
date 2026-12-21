@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChefHat,
   Clock,
-  Receipt,
   Search,
   ShoppingBag,
   Trash2,
@@ -723,19 +722,8 @@ export default function App() {
             </div>
 
             {/* Footer actions */}
-            <div className="mt-4 flex items-center justify-between gap-2 border-t border-stone-100 pt-3">
-              <button
-                type="button"
-                onClick={() =>
-                  handleServiceAlert('bill').catch((e) => alert(e.message))
-                }
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 cursor-pointer"
-              >
-                <Receipt className="h-3.5 w-3.5" />
-                Request Bill
-              </button>
-
-              {trackedOrders.length > 0 && (
+            {trackedOrders.length > 0 && (
+              <div className="mt-4 flex items-center justify-end border-t border-stone-100 pt-3">
                 <button
                   type="button"
                   onClick={handleClearTrackedOrders}
@@ -744,8 +732,8 @@ export default function App() {
                   <Trash2 className="h-3.5 w-3.5" />
                   Clear List
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}
