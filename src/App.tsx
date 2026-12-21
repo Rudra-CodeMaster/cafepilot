@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2,
   ChefHat,
   Clock,
   Receipt,
@@ -12,7 +11,7 @@ import {
 import Navbar from './components/Navbar';
 import MenuCard from './components/MenuCard';
 import CartDrawer from './components/CartDrawer';
-import SplashScreen from './components/SplashScreen';
+import { SplashScreen } from './components/SplashScreen';
 import AdminPage from './pages/AdminPage';
 import {
   DEFAULT_CAFE_ID,
@@ -82,7 +81,7 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // QR / Table state
-  const [qrToken, setQrToken] = useState<string>(() => {
+  const [qrToken] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('qr') || localStorage.getItem('cafepilot_qr_token') || '';
   });
@@ -95,11 +94,6 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [customerName, setCustomerName] = useState(
-    () => localStorage.getItem('cafepilot_customer_name') || ''
-  );
-  const [cookingNote, setCookingNote] = useState('');
-  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderSuccessToast, setOrderSuccessToast] = useState('');
 
   // Admin Orders state
@@ -277,17 +271,19 @@ export default function App() {
     });
   };
 
-  const handleUpdateCartQty = (itemId: string, delta: number) => {
+  const handleUpdateQuantity = (id: string, delta: number) => {
     setCart((prev) =>
       prev
-        .map((c) =>
-          c.id === itemId ? { ...c, quantity: c.quantity + delta } : c
-        )
+        .map((c) => (c.id === id ? { ...c, quantity: c.quantity + delta } : c))
         .filter((c) => c.quantity > 0)
     );
   };
 
-  const handlePlaceOrder = async () => {
+  const handleRemoveItem = (id: string) => {
+    setCart((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handlePlaceOrder = async (customerName: string, _tableLabel: string) => {
     if (!qrToken) {
       alert('Please scan your table QR code first to place an order.');
       return;
@@ -297,12 +293,10 @@ export default function App() {
     const cleanName = customerName.trim() || 'Guest';
     localStorage.setItem('cafepilot_customer_name', cleanName);
 
-    setIsPlacingOrder(true);
     try {
-      const res = await apiPlaceOrder(qrToken, cart, cleanName, cookingNote);
+      const res = await apiPlaceOrder(qrToken, cart, cleanName, '');
       registerPlacedOrder(res.order_id);
       setCart([]);
-      setCookingNote('');
       setIsCartOpen(false);
       setIsTrackModalOpen(true);
       setOrderSuccessToast(
@@ -311,28 +305,21 @@ export default function App() {
       setTimeout(() => setOrderSuccessToast(''), 5000);
     } catch (err: any) {
       alert(err.message || 'Failed to place order');
-    } finally {
-      setIsPlacingOrder(false);
     }
   };
 
   // Service alerts (Waiter / Bill)
   const handleServiceAlert = async (alertType: 'waiter' | 'bill') => {
     if (!qrToken) {
-      alert('Please scan your table QR code first.');
-      return;
+      throw new Error('Please scan your table QR code first.');
     }
-    try {
-      await apiSendServiceAlert(qrToken, alertType);
-      setOrderSuccessToast(
-        alertType === 'bill'
-          ? 'Bill requested! Waiter notified.'
-          : 'Waiter called! Someone will be right with you.'
-      );
-      setTimeout(() => setOrderSuccessToast(''), 4000);
-    } catch (err: any) {
-      alert(err.message || 'Could not send request');
-    }
+    await apiSendServiceAlert(qrToken, alertType);
+    setOrderSuccessToast(
+      alertType === 'bill'
+        ? 'Bill requested! Waiter notified.'
+        : 'Waiter called! Someone will be right with you.'
+    );
+    setTimeout(() => setOrderSuccessToast(''), 4000);
   };
 
   // Admin auth
@@ -417,6 +404,11 @@ export default function App() {
     return <SplashScreen onComplete={() => setShowSplash(false)} />;
   }
 
+  const cartCount = cart.reduce((sum, c) => sum + c.quantity, 0);
+  const activeTrackedCount = trackedOrders.filter(
+    (o) => o.status !== 'Served'
+  ).length;
+
   // Admin route (#admin)
   if (isAdminView) {
     if (!isLoggedIn) {
@@ -474,27 +466,14 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-[#FAF8F5]">
-        <div className="border-b border-stone-200 bg-white px-4 py-3">
-          <div className="mx-auto flex max-w-[1440px] items-center justify-between">
-            <span className="text-sm font-extrabold text-stone-900">
-              CafePilot Admin
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => (window.location.hash = '')}
-                className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-100 cursor-pointer"
-              >
-                Customer Menu
-              </button>
-              <button
-                onClick={handleLogout}
-                className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 cursor-pointer"
-              >
-                Logout
-              </button>
-            </div>
-          </div>
-        </div>
+        <Navbar
+          cartCount={0}
+          activeOrdersCount={0}
+          isAdminView={true}
+          onCartClick={() => {}}
+          onTrackClick={() => {}}
+          onExitAdmin={handleLogout}
+        />
 
         <AdminPage
           orders={adminOrders}
@@ -509,20 +488,16 @@ export default function App() {
     );
   }
 
-  const cartCount = cart.reduce((sum, c) => sum + c.quantity, 0);
-  const activeTrackedCount = trackedOrders.filter(
-    (o) => o.status !== 'Served'
-  ).length;
-
   return (
     <div className="min-h-screen bg-[#FAF8F5]">
       <Navbar
         cartCount={cartCount}
-        onOpenCart={() => setIsCartOpen(true)}
-        onOpenTrack={() => setIsTrackModalOpen(true)}
-        onCallWaiter={() => handleServiceAlert('waiter')}
-        tableNumber={tableNumber}
         activeOrdersCount={activeTrackedCount}
+        isAdminView={false}
+        onCartClick={() => setIsCartOpen(true)}
+        onTrackClick={() => setIsTrackModalOpen(true)}
+        onExitAdmin={() => {}}
+        onServiceAlert={handleServiceAlert}
       />
 
       {orderSuccessToast && (
@@ -582,9 +557,7 @@ export default function App() {
             <MenuCard
               key={item.id}
               item={item}
-              quantity={cart.find((c) => c.id === item.id)?.quantity || 0}
-              onAdd={() => handleAddToCart(item)}
-              onUpdateQty={(delta) => handleUpdateCartQty(item.id, delta)}
+              onAddToCart={handleAddToCart}
             />
           ))}
         </section>
@@ -593,16 +566,11 @@ export default function App() {
       {/* Cart Drawer */}
       <CartDrawer
         isOpen={isCartOpen}
-        onClose={() => setIsCartOpen(false)}
         items={cart}
-        onUpdateQty={handleUpdateCartQty}
-        customerName={customerName}
-        onCustomerNameChange={setCustomerName}
-        cookingNote={cookingNote}
-        onCookingNoteChange={setCookingNote}
+        onClose={() => setIsCartOpen(false)}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveItem}
         onPlaceOrder={handlePlaceOrder}
-        isPlacingOrder={isPlacingOrder}
-        tableNumber={tableNumber}
       />
 
       {/* Live Track Order Modal (Auto-updates + PIN Lookup) */}
@@ -751,7 +719,7 @@ export default function App() {
             <div className="mt-4 flex items-center justify-between gap-2 border-t border-stone-100 pt-3">
               <button
                 type="button"
-                onClick={() => handleServiceAlert('bill')}
+                onClick={() => handleServiceAlert('bill').catch((e) => alert(e.message))}
                 className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 cursor-pointer"
               >
                 <Receipt className="h-3.5 w-3.5" />
