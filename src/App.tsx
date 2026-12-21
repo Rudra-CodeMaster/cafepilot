@@ -12,6 +12,7 @@ import Navbar from './components/Navbar';
 import MenuCard from './components/MenuCard';
 import CartDrawer from './components/CartDrawer';
 import { SplashScreen } from './components/SplashScreen';
+import { FlyToCart, type FlyTrigger } from './components/FlyToCart';
 import AdminPage from './pages/AdminPage';
 import {
   DEFAULT_CAFE_ID,
@@ -93,6 +94,7 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [orderSuccessToast, setOrderSuccessToast] = useState('');
+  const [flyTrigger, setFlyTrigger] = useState<FlyTrigger | null>(null);
 
   // Admin Orders state
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
@@ -268,7 +270,10 @@ export default function App() {
       return [...prev, { ...item, quantity: 1 }];
     });
 
-    // Show instant "Added to cart" pop-up
+    // Trigger flying coffee cup + jelly bounce + "+1 ✨" pop
+    setFlyTrigger({ id: Date.now() + Math.random(), name: item.name });
+
+    // Show instant "Added to cart" toast pop-up
     setOrderSuccessToast(`Added ${item.name} to cart`);
     setTimeout(() => setOrderSuccessToast(''), 2000);
   };
@@ -490,6 +495,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#FAF8F5]">
       <SplashScreen />
+      <FlyToCart trigger={flyTrigger} />
 
       <Navbar
         cartCount={cartCount}
