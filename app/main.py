@@ -6,6 +6,8 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import cloudinary
+import cloudinary.uploader
 import qrcode
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +25,16 @@ from . import auth, models, schemas
 from .database import engine, get_db
 
 models.Base.metadata.create_all(bind=engine)
+
+# =======================
+# CLOUDINARY CONFIG
+# =======================
+cloudinary.config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
+    api_key=os.getenv("CLOUDINARY_API_KEY"),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET"),
+    secure=True,
+)
 
 
 def ensure_new_columns():
@@ -52,7 +64,7 @@ IST = ZoneInfo("Asia/Kolkata")
 SERVICE_ALERTS: list[dict] = []
 ALERT_COUNTER = 0
 
-app = FastAPI(title="CafePilot API", version="1.3.2")
+app = FastAPI(title="CafePilot API", version="1.4.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -768,26 +780,33 @@ def health():
 
 
 # =======================
-# IMAGE UPLOAD
+# IMAGE UPLOAD (CLOUDINARY CDN)
 # =======================
 @app.post("/upload-image")
 async def upload_image(
-    request: Request,
     file: UploadFile = File(...),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
-        raise HTTPException(status_code=400, detail="Only jpg, jpeg, png, webp, gif images are allowed")
-    filename = f"{uuid.uuid4()}{ext}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
+        raise HTTPException(
+            status_code=400,
+            detail="Only jpg, jpeg, png, webp, gif images are allowed",
+        )
+
     contents = await file.read()
     if not contents:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    with open(filepath, "wb") as f:
-        f.write(contents)
-    base_url = get_public_base_url(request)
-    return {"image_url": f"{base_url}/uploads/{filename}"}
+
+    try:
+        result = cloudinary.uploader.upload(
+            contents,
+            folder="cafepilot_menu",
+            resource_type="image",
+        )
+        return {"image_url": result["secure_url"]}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Image upload failed: {str(e)}")
 
 
 # =======================
@@ -968,11 +987,48 @@ def update_menu_item(item_id: int, payload: schemas.MenuItemUpdate, db: Session 
     return item
 
 
+@app.delete("/menu/category/{category_name}")
+def delete_menu_category(
+    category_name: str,
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    target = category_name.strip()
+    items = (
+        db.query(models.MenuItem)
+        .filter(
+            models.MenuItem.cafe_id == manager.cafe_id,
+            func.lower(models.MenuItem.category) == target.lower(),
+        )
+        .all()
+    )
+    if not items:
+        raise HTTPException(status_code=404, detail=f"No items found in category '{target}'")
+
+    item_ids = [i.id for i in items]
+    db.query(models.OrderItem).filter(
+        models.OrderItem.menu_item_id.in_(item_ids)
+    ).delete(synchronize_session=False)
+
+    deleted_count = (
+        db.query(models.MenuItem)
+        .filter(models.MenuItem.id.in_(item_ids))
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"message": f"Deleted category '{target}' ({deleted_count} items removed)"}
+
+
 @app.delete("/menu/{item_id}")
 def delete_menu_item(item_id: int, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
     item = db.query(models.MenuItem).filter(models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
+
+    db.query(models.OrderItem).filter(
+        models.OrderItem.menu_item_id == item.id
+    ).delete(synchronize_session=False)
+
     db.delete(item)
     db.commit()
     return {"message": f"Menu item '{item.name}' deleted"}
@@ -1312,10 +1368,6 @@ def reset_sales_and_customers(
     db: Session = Depends(get_db),
     manager: models.Manager = Depends(auth.get_current_manager),
 ):
-    """
-    Erases ONLY orders, order_items, and active service alerts for your cafe.
-    Menu items, tables, QR codes, and manager accounts are NOT touched.
-    """
     if confirm.strip() != "RESET":
         raise HTTPException(
             status_code=400,
