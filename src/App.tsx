@@ -66,8 +66,6 @@ const STATUS_STEP_INDEX: Record<OrderStatus, number> = {
 const STATUS_STEPS: OrderStatus[] = ['Pending', 'Preparing', 'Ready', 'Served'];
 
 export default function App() {
-  const [showSplash, setShowSplash] = useState(true);
-
   // View routing via URL hash (#admin)
   const [isAdminView, setIsAdminView] = useState(
     () => window.location.hash === '#admin'
@@ -400,10 +398,6 @@ export default function App() {
     }
   };
 
-  if (showSplash) {
-    return <SplashScreen onComplete={() => setShowSplash(false)} />;
-  }
-
   const cartCount = cart.reduce((sum, c) => sum + c.quantity, 0);
   const activeTrackedCount = trackedOrders.filter(
     (o) => o.status !== 'Served'
@@ -490,6 +484,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#FAF8F5]">
+      <SplashScreen />
+
       <Navbar
         cartCount={cartCount}
         activeOrdersCount={activeTrackedCount}
