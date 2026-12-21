@@ -237,6 +237,21 @@ export async function apiDeleteMenuItem(itemId: string) {
   return res.json();
 }
 
+export async function apiDeleteCategory(categoryName: string) {
+  const res = await fetch(
+    `${API_BASE}/menu/category/${encodeURIComponent(categoryName)}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders(),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to delete category');
+  }
+  return res.json();
+}
+
 // ---------- ORDERS ----------
 export async function apiPlaceOrder(
   qrToken: string,
@@ -349,7 +364,7 @@ export async function apiCloseTableBill(
   return res.json();
 }
 
-// ---------- SERVICE ALERTS (Call Waiter / Request Bill) ----------
+// ---------- SERVICE ALERTS ----------
 export async function apiSendServiceAlert(
   qrToken: string,
   alertType: 'waiter' | 'bill'

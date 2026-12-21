@@ -24,6 +24,7 @@ import {
   API_BASE,
   apiCloseTableBill,
   apiCreateTable,
+  apiDeleteCategory,
   apiDeleteTable,
   apiDismissServiceAlert,
   apiFetchServiceAlerts,
@@ -267,23 +268,19 @@ export default function AdminPage({
   const [activeTab, setActiveTab] = useState<'orders' | 'stock' | 'tables' | 'sales'>('orders');
   const [orderSearch, setOrderSearch] = useState('');
 
-  // Service Alerts (Call Waiter / Request Bill)
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
 
-  // Bill Preview & Split-by-Guest Modal State (can open from alert OR permanent table card)
   const [billModalTableNumber, setBillModalTableNumber] = useState<number | null>(null);
   const [billModalAlertId, setBillModalAlertId] = useState<number | null>(null);
   const [selectedBillGuest, setSelectedBillGuest] = useState<string>('ALL');
   const [isClosingBill, setIsClosingBill] = useState(false);
 
-  // Tables & QR State
   const [tables, setTables] = useState<CafeTable[]>([]);
   const [tableInput, setTableInput] = useState('');
   const [tableMessage, setTableMessage] = useState('');
   const [isLoadingTables, setIsLoadingTables] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
-  // Add / Edit Menu Item Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
   const [name, setName] = useState('');
@@ -323,7 +320,6 @@ export default function AdminPage({
     });
   }, [orders, orderSearch]);
 
-  // Permanent list of tables that currently have UNPAID orders (stays visible even after clicking Done on alerts)
   const openTableBills = useMemo(() => {
     const map = new Map<
       number,
@@ -360,7 +356,6 @@ export default function AdminPage({
       .sort((a, b) => a.tableNumber - b.tableNumber);
   }, [orders]);
 
-  // Unpaid orders & guests for the currently open Bill Modal
   const billModalUnpaidOrders = useMemo(() => {
     if (billModalTableNumber === null) return [];
     const label = `Table ${billModalTableNumber}`;
@@ -593,7 +588,6 @@ export default function AdminPage({
           </p>
         </div>
 
-        {/* Tab Switcher */}
         <div className="inline-flex flex-wrap rounded-xl border border-stone-200 bg-white p-1 shadow-xs">
           <button
             onClick={() => setActiveTab('orders')}
@@ -723,7 +717,7 @@ export default function AdminPage({
         </div>
       </div>
 
-      {/* TAB 1: 3-COLUMN LIVE ORDERS BOARD + PERMANENT OPEN TABLE BILLS */}
+      {/* TAB 1: LIVE ORDERS */}
       {activeTab === 'orders' && (
         <section className="mt-8 space-y-6">
           <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -883,7 +877,6 @@ export default function AdminPage({
             })}
           </div>
 
-          {/* PERMANENT OPEN TABLE BILLS (UNPAID) */}
           <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
             <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -956,6 +949,50 @@ export default function AdminPage({
               Add New Item
             </button>
           </div>
+
+          {/* Manage / Delete Categories */}
+          {allCategories.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200 bg-white p-3.5">
+              <span className="mr-1 text-xs font-bold text-stone-500">
+                Categories:
+              </span>
+              {allCategories.map((cat) => {
+                const count = menuItems.filter(
+                  (m) => m.category.toLowerCase() === cat.toLowerCase()
+                ).length;
+                if (count === 0) return null;
+                return (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-800"
+                  >
+                    {cat} ({count})
+                    <button
+                      type="button"
+                      title={`Delete entire '${cat}' category`}
+                      onClick={async () => {
+                        if (
+                          !confirm(
+                            `Delete category "${cat}" and all ${count} item(s) inside it?`
+                          )
+                        )
+                          return;
+                        try {
+                          await apiDeleteCategory(cat);
+                          window.location.reload();
+                        } catch (err: any) {
+                          alert(err.message || 'Failed to delete category');
+                        }
+                      }}
+                      className="rounded-full p-0.5 text-stone-400 transition hover:bg-red-100 hover:text-red-600 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
           <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
             <ul className="divide-y divide-stone-100">
