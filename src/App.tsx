@@ -78,10 +78,10 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // QR / Table state
+  // QR / Table state — STRICT: only accept QR token from current URL
   const [qrToken] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('qr') || localStorage.getItem('cafepilot_qr_token') || '';
+    return params.get('qr') || '';
   });
   const [tableNumber, setTableNumber] = useState<number | null>(null);
   const [cafeId, setCafeId] = useState<number>(DEFAULT_CAFE_ID);
@@ -115,10 +115,13 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Validate QR token from URL/storage
+  // Validate QR token from URL only
   useEffect(() => {
-    if (!qrToken) return;
-    localStorage.setItem('cafepilot_qr_token', qrToken);
+    if (!qrToken) {
+      localStorage.removeItem('cafepilot_qr_token');
+      setTableNumber(null);
+      return;
+    }
     apiValidateQR(qrToken)
       .then((data) => {
         setCafeId(data.cafe_id);

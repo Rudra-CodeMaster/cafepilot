@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Hash, Lock, Minus, Plus, ShoppingBag, Trash2, User, X } from 'lucide-react';
 import type { CartItem } from '../types/menu';
-import { apiFetchTables, apiValidateQR } from '../lib/api';
+import { apiValidateQR } from '../lib/api';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -12,18 +12,6 @@ interface CartDrawerProps {
   onPlaceOrder: (customerName: string, tableNumber: string) => void;
 }
 
-const FALLBACK_TABLES = [
-  'Table 1',
-  'Table 2',
-  'Table 3',
-  'Table 4',
-  'Table 5',
-  'Table 6',
-  'Table 7',
-  'Table 8',
-  'Takeaway',
-];
-
 export default function CartDrawer({
   isOpen,
   items,
@@ -33,43 +21,31 @@ export default function CartDrawer({
   onPlaceOrder,
 }: CartDrawerProps) {
   const [customerName, setCustomerName] = useState('');
-  const [tableOptions, setTableOptions] = useState<string[]>(FALLBACK_TABLES);
-  const [tableNumber, setTableNumber] = useState('Table 1');
+  const [tableNumber, setTableNumber] = useState('');
   const [isQrLocked, setIsQrLocked] = useState(false);
 
   useEffect(() => {
     const qrToken = new URLSearchParams(window.location.search).get('qr');
 
-    if (qrToken) {
-      apiValidateQR(qrToken)
-        .then((data: { table_number?: number }) => {
-          if (data?.table_number !== undefined) {
-            setTableNumber(`Table ${data.table_number}`);
-            setIsQrLocked(true);
-          }
-        })
-        .catch(() => {
-          setIsQrLocked(false);
-        });
+    if (!qrToken) {
+      setIsQrLocked(false);
+      setTableNumber('');
       return;
     }
 
-    setIsQrLocked(false);
-    if (!isOpen) return;
-
-    apiFetchTables()
-      .then((rows: { table_number: number }[]) => {
-        if (!Array.isArray(rows) || rows.length === 0) return;
-        const dynamicOptions = rows
-          .map((t) => t.table_number)
-          .sort((a, b) => a - b)
-          .map((n) => `Table ${n}`);
-        const options = [...dynamicOptions, 'Takeaway'];
-        setTableOptions(options);
-        setTableNumber((prev) => (options.includes(prev) ? prev : options[0]));
+    apiValidateQR(qrToken)
+      .then((data: { table_number?: number }) => {
+        if (data?.table_number !== undefined) {
+          setTableNumber(`Table ${data.table_number}`);
+          setIsQrLocked(true);
+        } else {
+          setIsQrLocked(false);
+          setTableNumber('');
+        }
       })
       .catch(() => {
-        // Keep fallback options if unauthenticated or backend is offline
+        setIsQrLocked(false);
+        setTableNumber('');
       });
   }, [isOpen]);
 
@@ -78,7 +54,7 @@ export default function CartDrawer({
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const gst = Math.round(subtotal * 0.05);
   const total = subtotal + gst;
-  const isFormValid = customerName.trim().length > 0 && tableNumber.trim().length > 0;
+  const isFormValid = isQrLocked && customerName.trim().length > 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,9 +62,6 @@ export default function CartDrawer({
 
     onPlaceOrder(customerName.trim(), tableNumber);
     setCustomerName('');
-    if (!isQrLocked) {
-      setTableNumber(tableOptions[0] || 'Table 1');
-    }
   };
 
   return (
@@ -221,7 +194,7 @@ export default function CartDrawer({
                   {isQrLocked ? (
                     <Lock className="h-3.5 w-3.5 text-emerald-700" />
                   ) : (
-                    <Hash className="h-3.5 w-3.5 text-amber-700" />
+                    <Hash className="h-3.5 w-3.5 text-red-600" />
                   )}
                   Table No.
                 </label>
@@ -233,17 +206,9 @@ export default function CartDrawer({
                     </span>
                   </div>
                 ) : (
-                  <select
-                    value={tableNumber}
-                    onChange={(e) => setTableNumber(e.target.value)}
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
-                  >
-                    {tableOptions.map((table) => (
-                      <option key={table} value={table}>
-                        {table}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex w-full items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                    <span>Scan Table QR</span>
+                  </div>
                 )}
               </div>
             </div>
@@ -273,7 +238,7 @@ export default function CartDrawer({
                   : 'bg-stone-300 text-stone-500 cursor-not-allowed'
               }`}
             >
-              Place Order • ₹{total}
+              {isQrLocked ? `Place Order • ₹${total}` : 'Scan Table QR to Order'}
             </button>
           </form>
         )}
