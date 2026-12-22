@@ -180,7 +180,7 @@ export async function fetchMenu(
       category: row.category,
       image: row.image_url || match?.image || DEFAULT_IMAGE,
       isVeg: match?.isVeg ?? true,
-      isBestseller: match?.isBestseller,
+      isBestseller: Boolean(row.is_bestseller ?? row.isBestseller ?? match?.isBestseller),
       inStock: Boolean(row.is_available),
     };
   });
@@ -196,6 +196,7 @@ export async function apiAddMenuItem(item: Omit<MenuItem, 'id'>) {
       price: item.price,
       is_available: item.inStock,
       image_url: item.image || null,
+      is_bestseller: Boolean(item.isBestseller),
     }),
   });
   if (!res.ok) throw new Error('Failed to add menu item');
@@ -212,6 +213,7 @@ export async function apiUpdateMenuItem(item: MenuItem) {
       price: item.price,
       is_available: item.inStock,
       image_url: item.image || null,
+      is_bestseller: Boolean(item.isBestseller),
     }),
   });
   if (!res.ok) throw new Error('Failed to update menu item');
