@@ -44,6 +44,7 @@ def ensure_new_columns():
         "ALTER TABLE orders ADD COLUMN tracking_token VARCHAR(10)",
         "ALTER TABLE orders ADD COLUMN cooking_note VARCHAR(300)",
         f"ALTER TABLE orders ADD COLUMN is_billed {bool_default}",
+        f"ALTER TABLE menu_items ADD COLUMN is_bestseller {bool_default}",
     ]
     for stmt in stmts:
         try:
@@ -139,6 +140,17 @@ def fetch_order_extras(order_ids: list[int]) -> dict[int, dict]:
         }
         for r in rows
     }
+
+
+def fetch_menu_bestseller_map(item_ids: list[int]) -> dict[int, bool]:
+    if not item_ids:
+        return {}
+    placeholders = ",".join(str(int(i)) for i in item_ids)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(f"SELECT id, is_bestseller FROM menu_items WHERE id IN ({placeholders})")
+        ).fetchall()
+    return {r[0]: bool(r[1]) for r in rows}
 
 
 def resolve_period(
@@ -952,39 +964,123 @@ def validate_qr_token(qr_token: str, db: Session = Depends(get_db)):
 # =======================
 # MENU
 # =======================
-@app.get("/cafes/{cafe_id}/menu", response_model=list[schemas.MenuItemResponse])
+@app.get("/cafes/{cafe_id}/menu")
 def get_menu(cafe_id: int, db: Session = Depends(get_db)):
-    return db.query(models.MenuItem).filter(models.MenuItem.cafe_id == cafe_id).order_by(models.MenuItem.id.asc()).all()
+    items = (
+        db.query(models.MenuItem)
+        .filter(models.MenuItem.cafe_id == cafe_id)
+        .order_by(models.MenuItem.id.asc())
+        .all()
+    )
+    bestseller_map = fetch_menu_bestseller_map([i.id for i in items])
+    return [
+        {
+            "id": i.id,
+            "cafe_id": i.cafe_id,
+            "name": i.name,
+            "category": i.category,
+            "price": i.price,
+            "is_available": bool(i.is_available),
+            "image_url": i.image_url,
+            "is_bestseller": bestseller_map.get(i.id, False),
+        }
+        for i in items
+    ]
 
 
-@app.post("/menu", response_model=schemas.MenuItemResponse)
-def add_menu_item(payload: schemas.MenuItemCreate, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
-    data = payload.model_dump()
-    if isinstance(data.get("name"), str):
-        data["name"] = data["name"].strip()
-    if isinstance(data.get("image_url"), str):
-        data["image_url"] = data["image_url"].strip() or None
-    item = models.MenuItem(cafe_id=manager.cafe_id, **data)
+@app.post("/menu")
+def add_menu_item(
+    payload: dict,
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    is_bestseller = bool(payload.get("is_bestseller", False))
+    name = str(payload.get("name", "")).strip()
+    category = str(payload.get("category", "Hot Beverages")).strip()
+    price = float(payload.get("price", 0))
+    is_available = bool(payload.get("is_available", True))
+    image_url = (payload.get("image_url") or "").strip() or None
+
+    item = models.MenuItem(
+        cafe_id=manager.cafe_id,
+        name=name,
+        category=category,
+        price=price,
+        is_available=is_available,
+        image_url=image_url,
+    )
     db.add(item)
     db.commit()
     db.refresh(item)
-    return item
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE menu_items SET is_bestseller = :bs WHERE id = :iid"),
+            {"bs": is_bestseller, "iid": item.id},
+        )
+
+    return {
+        "id": item.id,
+        "cafe_id": item.cafe_id,
+        "name": item.name,
+        "category": item.category,
+        "price": item.price,
+        "is_available": bool(item.is_available),
+        "image_url": item.image_url,
+        "is_bestseller": is_bestseller,
+    }
 
 
-@app.patch("/menu/{item_id}", response_model=schemas.MenuItemResponse)
-def update_menu_item(item_id: int, payload: schemas.MenuItemUpdate, db: Session = Depends(get_db), manager: models.Manager = Depends(auth.get_current_manager)):
-    item = db.query(models.MenuItem).filter(models.MenuItem.id == item_id, models.MenuItem.cafe_id == manager.cafe_id).first()
+@app.patch("/menu/{item_id}")
+def update_menu_item(
+    item_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    manager: models.Manager = Depends(auth.get_current_manager),
+):
+    item = (
+        db.query(models.MenuItem)
+        .filter(
+            models.MenuItem.id == item_id,
+            models.MenuItem.cafe_id == manager.cafe_id,
+        )
+        .first()
+    )
     if not item:
         raise HTTPException(status_code=404, detail="Menu item not found")
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        if field == "name" and isinstance(value, str):
-            value = value.strip()
-        if field == "image_url" and isinstance(value, str):
-            value = value.strip() or None
-        setattr(item, field, value)
+
+    if "name" in payload and isinstance(payload["name"], str):
+        item.name = payload["name"].strip()
+    if "category" in payload and isinstance(payload["category"], str):
+        item.category = payload["category"].strip()
+    if "price" in payload and payload["price"] is not None:
+        item.price = float(payload["price"])
+    if "is_available" in payload:
+        item.is_available = bool(payload["is_available"])
+    if "image_url" in payload:
+        item.image_url = (payload["image_url"] or "").strip() or None
+
     db.commit()
     db.refresh(item)
-    return item
+
+    if "is_bestseller" in payload:
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE menu_items SET is_bestseller = :bs WHERE id = :iid"),
+                {"bs": bool(payload["is_bestseller"]), "iid": item.id},
+            )
+
+    bestseller_map = fetch_menu_bestseller_map([item.id])
+    return {
+        "id": item.id,
+        "cafe_id": item.cafe_id,
+        "name": item.name,
+        "category": item.category,
+        "price": item.price,
+        "is_available": bool(item.is_available),
+        "image_url": item.image_url,
+        "is_bestseller": bestseller_map.get(item.id, False),
+    }
 
 
 @app.delete("/menu/category/{category_name}")
